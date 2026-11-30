@@ -88,9 +88,12 @@ CMake adds eligible linker search paths to the installed runtime search path. Cr
 
 ## Run a Slurm smoke test
 
-From the checkout or extracted bundle, submit `smoke.sbatch` against the home binaries. The job loads the runtime modules for the selected build, checks Cray MPICH and GPU GTL linkage, then runs ten steps of a small Lennard-Jones case. `sbatch --wait` reports the job's exit status. [Slurm sbatch](https://slurm.schedmd.com/sbatch.html) · [LAMMPS Kokkos runtime options](https://docs.lammps.org/Speed_kokkos.html)
+From the checkout or extracted bundle, submit `smoke.sbatch` against the home binaries. The job loads the runtime modules for the selected build, checks Cray MPICH and GPU GTL linkage, then runs ten steps of a small Lennard-Jones case. `sbatch --wait` reports the job's exit status. For an existing install after returning to a fresh shell, recover its release, compiler, and prerequisite modules from `build-info.json` under each variant's prefix. Set `PRGENV_MODULE`, `CRAY_MPI_MODULE`, and `CUDA_MODULE` if the build used versions different from the defaults. [Slurm sbatch](https://slurm.schedmd.com/sbatch.html) · [LAMMPS Kokkos runtime options](https://docs.lammps.org/Speed_kokkos.html)
 
 ```bash
+tag=stable_30Sep2026_update1
+compiler=gnu
+smoke_root="$HOME/lammps-test/$tag"
 account=YOUR_PROJECT
 cpu_partition=YOUR_CPU_PARTITION
 gpu_partition=YOUR_H200_PARTITION
@@ -104,7 +107,31 @@ MPICH_GPU_SUPPORT_ENABLED=0 GPUS_PER_NODE=1 \
   "$compiler" gpu "$smoke_root/$compiler-gpu/bin/lmp_kokkos_cuda_cray"
 ```
 
-Both jobs should exit zero. Check `slurm-<jobid>.out` for one completed run (`Loop time of`) and, for the GPU job, Kokkos reporting its GPUs. For a two-GPU check on one node, submit the GPU example with `MPICH_GPU_SUPPORT_ENABLED=1 GPUS_PER_NODE=2`, `-n 2`, and a two-GPU GRES request. Pass `--gpu-bind=none` after the binary so both ranks can see both GPUs and Kokkos can map the local ranks to devices. Pass `--mpi=PLUGIN` in the same position if your site requires a specific Slurm MPI plugin. An existing interactive allocation can use `source ./load-env.sh gnu gpu` and `./smoke.sh gpu /path/to/lmp_kokkos_cuda_cray`.
+### Two H200 GPUs across two nodes
+
+Check the site's GPU partition and GRES spelling with `sinfo -o '%P %G'`. Request one GPU on each of two nodes and one MPI rank on each node. The Kokkos `g` value is the number of GPUs **per node**, so `GPUS_PER_NODE=1` is correct for this test even though the allocation contains two GPUs. Enable GPU-aware MPI in both Cray MPICH and Kokkos.
+
+```bash
+MPICH_GPU_SUPPORT_ENABLED=1 GPUS_PER_NODE=1 \
+  sbatch --wait -A "$account" -p "$gpu_partition" \
+    --nodes=2 --ntasks=2 --ntasks-per-node=1 --gres="$gpu_gres" \
+    smoke.sbatch "$compiler" gpu "$smoke_root/$compiler-gpu/bin/lmp_kokkos_cuda_cray" \
+    --nodes=2 --ntasks-per-node=1 --gpu-bind=none
+```
+
+For comparison, run two GPUs on a single node if the partition supports it:
+
+```bash
+MPICH_GPU_SUPPORT_ENABLED=1 GPUS_PER_NODE=2 \
+  sbatch --wait -A "$account" -p "$gpu_partition" \
+    --nodes=1 --ntasks=2 --ntasks-per-node=2 --gres=gpu:YOUR_H200_GRES_TYPE:2 \
+    smoke.sbatch "$compiler" gpu "$smoke_root/$compiler-gpu/bin/lmp_kokkos_cuda_cray" \
+    --nodes=1 --ntasks-per-node=2 --gpu-bind=none
+```
+
+Pass `--mpi=PLUGIN` after the binary if your site requires a specific Slurm MPI plugin. An existing interactive allocation can use `source ./load-env.sh gnu gpu` and `./smoke.sh gpu /path/to/lmp_kokkos_cuda_cray`.
+
+Check `slurm-<jobid>.out` for resolved Cray MPICH and CUDA GTL libraries, Kokkos reporting its GPUs, and one `Loop time of` line reporting the intended MPI rank count. Verify the application step's actual node and task counts with `sacct -j <jobid> --format=JobID,State,ExitCode,NNodes,NTasks,NodeList,AllocTRES`. The two-node GPU run should complete with two nodes, two MPI tasks and two GPUs allocated in total. If it fails, repeat the same two-node command with `MPICH_GPU_SUPPORT_ENABLED=0` to test host-staged MPI communication. These small simulations validate application startup and communication with the selected layout. [Slurm GRES allocation](https://slurm.schedmd.com/sbatch.html) · [Slurm accounting](https://slurm.schedmd.com/sacct.html)
 
 ## Build and install in the shared software tree
 
