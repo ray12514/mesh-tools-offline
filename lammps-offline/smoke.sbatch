@@ -12,4 +12,4 @@ lane=$1 target=$2 binary=$3
 shift 3
 # shellcheck source=load-env.sh
 source "$root/load-env.sh" "$lane" "$target"
-exec bash "$root/smoke.sh" "$target" "$binary" --ntasks="${SLURM_NTASKS:-1}" "$@"
+exec bash "$root/smoke.sh" "$target" "$binary" "$@"

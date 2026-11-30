@@ -22,9 +22,9 @@ if [[ $linkage == *'not found'* ]] || ! grep -q 'libmpi_cray' <<< "$linkage"; th
     exit 1
 fi
 
-flags=(-var lj_style lj/cut) ranks=2
+flags=(-var lj_style lj/cut) ranks=${SLURM_NTASKS:-2}
 if [[ $target == gpu ]]; then
-    ranks=1
+    ranks=${SLURM_NTASKS:-1}
     mpi_gpu=${MPICH_GPU_SUPPORT_ENABLED:-0}
     case "$mpi_gpu" in
         0) gpu_aware=off ;;
@@ -38,7 +38,11 @@ if [[ $target == gpu ]]; then
 else
     export MPICH_GPU_SUPPORT_ENABLED=0
 fi
-srun --ntasks="$ranks" "$@" "$binary" "${flags[@]}" -log none -in "$root/in.smoke" | tee "$output"
+launch=(srun --ntasks="$ranks" "$@" "$binary" "${flags[@]}" -log none -in "$root/in.smoke")
+printf 'Launching:'
+printf ' %q' "${launch[@]}"
+printf '\n'
+"${launch[@]}" | tee "$output"
 if [[ $(grep -c '^Loop time of ' "$output") != 1 ]]; then
     echo 'Expected one completed LAMMPS run. Check rank startup and the Slurm MPI plugin.' >&2
     exit 1

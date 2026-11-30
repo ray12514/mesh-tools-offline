@@ -129,9 +129,33 @@ MPICH_GPU_SUPPORT_ENABLED=1 GPUS_PER_NODE=2 \
     --nodes=1 --ntasks-per-node=2 --gpu-bind=none
 ```
 
+### Use both H200 GPUs on each of two nodes
+
+Allocate two GPUs per node and launch two MPI ranks per node, for four GPUs and four ranks in total. Keep both allocated GPUs visible to the ranks on each node so Kokkos can select its GPU from the local MPI rank.
+
+```bash
+MPICH_GPU_SUPPORT_ENABLED=1 GPUS_PER_NODE=2 \
+  sbatch --wait -A "$account" -p "$gpu_partition" \
+    --nodes=2 --ntasks=4 --ntasks-per-node=2 --gres=gpu:YOUR_H200_GRES_TYPE:2 \
+    smoke.sbatch "$compiler" gpu "$smoke_root/$compiler-gpu/bin/lmp_kokkos_cuda_cray" \
+    --nodes=2 --ntasks-per-node=2 --gpu-bind=none
+```
+
+The smoke script prints its full launch command in the job log. In an existing two-node allocation with the corresponding modules loaded, the equivalent direct command is:
+
+```bash
+export MPICH_GPU_SUPPORT_ENABLED=1
+srun --nodes=2 --ntasks=4 --ntasks-per-node=2 --gpu-bind=none \
+  "$smoke_root/$compiler-gpu/bin/lmp_kokkos_cuda_cray" \
+  -k on g 2 -sf kk -pk kokkos gpu/aware on \
+  -var lj_style lj/cut/kk -log none -in in.smoke
+```
+
+The `-k on g 2` argument initializes Kokkos for two GPUs per node, `-sf kk` selects Kokkos styles when available, and `-pk kokkos gpu/aware on` enables GPU-aware MPI communication. The four-rank smoke test should report two GPUs per node and one completed run with four MPI processes. Run the same commands with one node and two tasks to test both GPUs on a single node. [LAMMPS Kokkos GPU execution](https://docs.lammps.org/Speed_kokkos.html)
+
 Pass `--mpi=PLUGIN` after the binary if your site requires a specific Slurm MPI plugin. An existing interactive allocation can use `source ./load-env.sh gnu gpu` and `./smoke.sh gpu /path/to/lmp_kokkos_cuda_cray`.
 
-Check `slurm-<jobid>.out` for resolved Cray MPICH and CUDA GTL libraries, Kokkos reporting its GPUs, and one `Loop time of` line reporting the intended MPI rank count. Verify the application step's actual node and task counts with `sacct -j <jobid> --format=JobID,State,ExitCode,NNodes,NTasks,NodeList,AllocTRES`. The two-node GPU run should complete with two nodes, two MPI tasks and two GPUs allocated in total. If it fails, repeat the same two-node command with `MPICH_GPU_SUPPORT_ENABLED=0` to test host-staged MPI communication. These small simulations validate application startup and communication with the selected layout. [Slurm GRES allocation](https://slurm.schedmd.com/sbatch.html) · [Slurm accounting](https://slurm.schedmd.com/sacct.html)
+Check `slurm-<jobid>.out` for resolved Cray MPICH and CUDA GTL libraries, Kokkos reporting its GPUs, and one `Loop time of` line reporting the intended MPI rank count. Verify the application step's actual node and task counts with `sacct -j <jobid> --format=JobID,State,ExitCode,NNodes,NTasks,NodeList,AllocTRES`. With two nodes and both GPUs per node, expect four MPI tasks and four GPUs allocated in total. If it fails, repeat the same two-node command with `MPICH_GPU_SUPPORT_ENABLED=0` to test host-staged MPI communication. These small simulations validate application startup and communication with the selected layout. [Slurm GRES allocation](https://slurm.schedmd.com/sbatch.html) · [Slurm accounting](https://slurm.schedmd.com/sacct.html)
 
 ## Build and install in the shared software tree
 
