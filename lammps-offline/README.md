@@ -203,9 +203,30 @@ For the example GNU/H200 module, the resulting paths are:
 <APP_MODULE_ROOT>/lammps/30Sep2026_update1-gnu-gpu -> the modulefile above
 ```
 
+### Build a feature release online
+
+For a feature release, pass its full `patch_...` tag to `--release`. The installer resolves `latest` to a stable release. This GNU/H200 example uses `patch_13Nov2026` and the site paths and group set above. [LAMMPS feature release](https://github.com/lammps/lammps/releases/tag/patch_13Nov2026)
+
+```bash
+tag=patch_13Nov2026
+site_version=13Nov2026-fran
+module_version=13Nov2026-h200
+shared_root="$APP_ROOT/$site_version"
+
+python3 install.py --online --release "$tag" \
+  --compiler gnu --target gpu \
+  --prefix "$shared_root/gnu-gpu" \
+  --module-root "$APP_MODULE_ROOT" \
+  --module-version "$module_version" \
+  --group "$APP_GROUP" \
+  --build-root "$BUILD_ROOT" --jobs 8
+```
+
+Set `site_version` to choose the version directory under `APP_ROOT`. Set `module_version` to choose the label users load, such as `module load lammps/13Nov2026-h200`. The executable reports the upstream LAMMPS version, and `build-info.json` records the exact source tag.
+
 ### Validate the shared installation and publish user examples
 
-Set `smoke_root="$shared_root"` and repeat the CPU and GPU Slurm checks against the shared binaries. Compare `build-info.json` for each home and shared variant to confirm the source archive, package configuration, and required modules match.
+Set `smoke_root="$shared_root"` and repeat the Slurm checks for each shared binary you built. For the same release, compare the home and shared `build-info.json` files to confirm the source archive, package configuration, and required modules match. If you chose a newer feature release for the shared build, use the same test layout against the new binaries.
 
 After a successful `smoke.sbatch` run against an installation with a build receipt, the script generates a standalone `run.sbatch` and a companion `in.smoke` under `examples/` in the run directory. The example uses the recorded module name, module root, executable, required environment and the tested Slurm/Kokkos layout. It leaves the project account for each user to specify. The module prerequisites are listed in comments so users can select their site's programming environment before submitting. The example loads the application module.
 
