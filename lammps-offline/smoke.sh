@@ -13,8 +13,11 @@ if [[ ! -x $binary ]]; then
     exit 1
 fi
 
-output=$(mktemp "${TMPDIR:-/tmp}/lammps-smoke.XXXXXXXX")
-trap 'rm -f -- "$output"' EXIT
+output=${LAMMPS_SMOKE_OUTPUT:-}
+if [[ -z $output ]]; then
+    output=$(mktemp "${TMPDIR:-/tmp}/lammps-smoke.XXXXXXXX")
+    trap 'rm -f -- "$output"' EXIT
+fi
 linkage=$(ldd "$binary")
 printf '%s\n' "$linkage"
 if [[ $linkage == *'not found'* ]] || ! grep -q 'libmpi_cray' <<< "$linkage"; then

@@ -35,7 +35,7 @@ From a connected machine, prepare the transfer bundle. Use `latest` or a specifi
 python3 prepare.py stable_30Sep2026_update1
 ```
 
-Transfer `dist/lammps-offline.tar.gz` and `dist/lammps-offline.tar.gz.sha256` together. On the build node, verify the outer checksum and extract into a fresh directory. The installer verifies the inner archive before using it.
+Transfer `dist/lammps-offline.tar.gz` and `dist/lammps-offline.tar.gz.sha256` together. On the build node, verify the outer checksum and extract into a fresh directory. The bundle extracts to `lammps-offline/` for either `latest` or a pinned tag. The installer verifies the inner archive before using it. Set `--prefix` to choose the installation directory for each variant.
 
 ```bash
 sha256sum -c lammps-offline.tar.gz.sha256 && tar -xzf lammps-offline.tar.gz
@@ -67,7 +67,7 @@ Each build keeps a `build.log` and `obj/CMakeCache.txt` in the scratch directory
 
 ## Load the installed LAMMPS module
 
-The installer writes a Tcl modulefile under `<prefix>/modulefiles/lammps/<release>-<compiler>-<target>`. `--module-root` publishes a link under a directory you can add to `MODULEPATH`, such as the shared application module tree. Use `--module-version` if the site uses a different version name. The installer prints the module name and prerequisites, and records both in `build-info.json`.
+The installer writes a Tcl modulefile under `<prefix>/modulefiles/lammps/<release>-<compiler>-<target>`, using the resolved tag for `<release>`. `--module-root` publishes a link under a directory you can add to `MODULEPATH`, such as the shared application module tree. Set `--module-version` to choose a name independently of the release and install path. For example, `--module-version h200-gnu` creates the module `lammps/h200-gnu`. The installer prints the module name and prerequisites, and records both in `build-info.json`.
 
 Choose the programming environment yourself using your site's normal master module or module commands. A GNU build requires the matching `PrgEnv-gnu` and Cray MPICH. A Cray build requires the matching `PrgEnv-cray` and Cray MPICH. GPU builds also require the matching CUDA module. The installer records the versions exposed by the module system at build time, including loaded CPE and GCC or CCE modules. An application module that finds a missing prerequisite stops and lists what the user needs to load. With a matching environment it adds the installation's `bin` directory to `PATH`. [Lmod Tcl modulefiles](https://lmod.readthedocs.io/en/latest/051_tcl_modulefiles.html) · [Environment Modules modulefiles](https://modules.readthedocs.io/en/latest/modulefile.html)
 
@@ -89,6 +89,14 @@ CMake adds eligible linker search paths to the installed runtime search path. Cr
 ## Run a Slurm smoke test
 
 From the checkout or extracted bundle, submit `smoke.sbatch` against the home binaries. The job loads the runtime modules for the selected build, checks Cray MPICH and GPU GTL linkage, then runs ten steps of a small Lennard-Jones case. `sbatch --wait` reports the job's exit status. For an existing install after returning to a fresh shell, recover its release, compiler, and prerequisite modules from `build-info.json` under each variant's prefix. Set `PRGENV_MODULE`, `CRAY_MPI_MODULE`, and `CUDA_MODULE` if the build used versions different from the defaults. [Slurm sbatch](https://slurm.schedmd.com/sbatch.html) · [LAMMPS Kokkos runtime options](https://docs.lammps.org/Speed_kokkos.html)
+
+Each job runs in `lammps-smoke-<jobid>/` under the directory where you submitted it. To place the run directories elsewhere, export `LAMMPS_RUN_ROOT` before submitting. Use a filesystem visible to the login and compute nodes. A relative root is resolved from the submission directory. Requeued attempts use a `-restart-<count>` suffix.
+
+```bash
+export LAMMPS_RUN_ROOT="$HOME/lammps-runs"
+```
+
+Once the job starts, the usual Slurm output file points to `batch.log`, which holds the job ID, module and linkage diagnostics, and combined stdout and stderr. `lammps.out` holds the simulation stdout after launch, and relative simulation output paths are written in the same run directory. Use absolute paths for any input files referenced by extra `srun` flags. Slurm can report startup errors in its usual output file before the run directory is created.
 
 ```bash
 tag=stable_30Sep2026_update1
@@ -155,7 +163,7 @@ The `-k on g 2` argument initializes Kokkos for two GPUs per node, `-sf kk` sele
 
 Pass `--mpi=PLUGIN` after the binary if your site requires a specific Slurm MPI plugin. An existing interactive allocation can use `source ./load-env.sh gnu gpu` and `./smoke.sh gpu /path/to/lmp_kokkos_cuda_cray`.
 
-Check `slurm-<jobid>.out` for resolved Cray MPICH and CUDA GTL libraries, Kokkos reporting its GPUs, and one `Loop time of` line reporting the intended MPI rank count. Verify the application step's actual node and task counts with `sacct -j <jobid> --format=JobID,State,ExitCode,NNodes,NTasks,NodeList,AllocTRES`. With two nodes and both GPUs per node, expect four MPI tasks and four GPUs allocated in total. If it fails, repeat the same two-node command with `MPICH_GPU_SUPPORT_ENABLED=0` to test host-staged MPI communication. These small simulations validate application startup and communication with the selected layout. [Slurm GRES allocation](https://slurm.schedmd.com/sbatch.html) · [Slurm accounting](https://slurm.schedmd.com/sacct.html)
+Check `lammps-smoke-<jobid>/batch.log` for resolved Cray MPICH and CUDA GTL libraries, Kokkos reporting its GPUs, and one `Loop time of` line reporting the intended MPI rank count. Verify the application step's actual node and task counts with `sacct -j <jobid> --format=JobID,State,ExitCode,NNodes,NTasks,NodeList,AllocTRES`. With two nodes and both GPUs per node, expect four MPI tasks and four GPUs allocated in total. If it fails, repeat the same two-node command with `MPICH_GPU_SUPPORT_ENABLED=0` to test host-staged MPI communication. These small simulations validate application startup and communication with the selected layout. [Slurm GRES allocation](https://slurm.schedmd.com/sbatch.html) · [Slurm accounting](https://slurm.schedmd.com/sacct.html)
 
 ## Build and install in the shared software tree
 
@@ -199,7 +207,7 @@ For the example GNU/H200 module, the resulting paths are:
 
 Set `smoke_root="$shared_root"` and repeat the CPU and GPU Slurm checks against the shared binaries. Compare `build-info.json` for each home and shared variant to confirm the source archive, package configuration, and required modules match.
 
-After each successful `smoke.sbatch` run, the script generates a standalone `run.sbatch` and a companion `in.smoke` in a new job-specific directory under `lammps-examples/` in the submission directory. The example uses the recorded module name, module root, executable, required environment and the tested Slurm/Kokkos layout. It leaves the project account for each user to specify. The module prerequisites are listed in comments so users can select their site's programming environment before submitting. The example loads the application module.
+After a successful `smoke.sbatch` run against an installation with a build receipt, the script generates a standalone `run.sbatch` and a companion `in.smoke` under `examples/` in the run directory. The example uses the recorded module name, module root, executable, required environment and the tested Slurm/Kokkos layout. It leaves the project account for each user to specify. The module prerequisites are listed in comments so users can select their site's programming environment before submitting. The example loads the application module.
 
 To publish the four-GPU example alongside the shared GPU installation, set the actual site GRES and example directory when submitting the smoke test. This also lets the example retain the exact GPU type. Without `LAMMPS_EXAMPLE_GRES`, the generated example uses `gpu:<count>`.
 
