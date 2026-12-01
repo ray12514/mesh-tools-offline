@@ -1,6 +1,28 @@
 #!/usr/bin/env bash
 # Invoke inside an allocation after sourcing load-env.sh for this binary.
 set -euo pipefail
+
+has_cray_mpich() {
+    local soname arrow library mpi_dir
+    while read -r soname arrow library; do
+        [[ $arrow == '=>' && $library == /* ]] || continue
+        if [[ $soname =~ ^libmpi_(cray|gnu)(_[0-9]+)?\.so(\.[0-9]+)*$ ]]; then
+            return 0
+        fi
+
+        # A generic libmpi name is shared by multiple MPI implementations.
+        [[ $soname == libmpi.so || $soname == libmpi.so.* ]] || continue
+        library=$(readlink -f -- "${library% \(0x*\)}") || continue
+        [[ $library == /opt/cray/pe/mpich/* ]] && return 0
+        for mpi_dir in "${MPICH_DIR:-}" "${CRAY_MPICH_DIR:-}" "${CRAY_MPICH_PREFIX:-}"; do
+            [[ -n $mpi_dir ]] || continue
+            mpi_dir=$(readlink -f -- "$mpi_dir") || continue
+            [[ $library == "$mpi_dir"/* ]] && return 0
+        done
+    done
+    return 1
+}
+
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 if (($# < 2)) || [[ $1 != cpu && $1 != gpu ]]; then
     echo 'Usage: smoke.sh cpu|gpu /absolute/path/to/lmp [srun flags ...]' >&2
@@ -18,10 +40,18 @@ if [[ -z $output ]]; then
     output=$(mktemp "${TMPDIR:-/tmp}/lammps-smoke.XXXXXXXX")
     trap 'rm -f -- "$output"' EXIT
 fi
-linkage=$(ldd "$binary")
+if ! linkage=$(LC_ALL=C ldd "$binary" 2>&1); then
+    printf '%s\n' "$linkage" >&2
+    echo 'Could not inspect LAMMPS shared libraries with ldd.' >&2
+    exit 1
+fi
 printf '%s\n' "$linkage"
-if [[ $linkage == *'not found'* ]] || ! grep -q 'libmpi_cray' <<< "$linkage"; then
-    echo 'Expected resolved Cray MPICH runtime libraries.' >&2
+if [[ $linkage == *'=> not found'* ]]; then
+    echo 'Unresolved LAMMPS shared libraries. See the "not found" entries above.' >&2
+    exit 1
+fi
+if ! has_cray_mpich <<< "$linkage"; then
+    echo 'No resolved HPE Cray MPICH library found. Check the MPI path above and the modules recorded in build-info.json.' >&2
     exit 1
 fi
 
