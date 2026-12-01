@@ -12,4 +12,5 @@ lane=$1 target=$2 binary=$3
 shift 3
 # shellcheck source=load-env.sh
 source "$root/load-env.sh" "$lane" "$target"
-exec bash "$root/smoke.sh" "$target" "$binary" "$@"
+bash "$root/smoke.sh" "$target" "$binary" "$@"
+python3 "$root/write-example.py" "$target" "$binary" "$@"

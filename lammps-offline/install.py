@@ -2,6 +2,7 @@
 """Build and install one LAMMPS variant using CMake and the Cray drivers."""
 
 import argparse
+import grp
 import json
 import os
 import re
@@ -48,6 +49,36 @@ def offline_flags(source):
     return ["-DFETCHCONTENT_FULLY_DISCONNECTED:BOOL=ON",
             "-DFETCHCONTENT_UPDATES_DISCONNECTED:BOOL=ON",
             *[f"-D{name}:BOOL=OFF" for name in sorted(options)]]
+
+
+def shared_directory(path, gid):
+    """Create missing shared directories while preserving existing site paths."""
+    if path.is_dir():
+        return
+    shared_directory(path.parent, gid)
+    try:
+        path.mkdir()
+    except FileExistsError:
+        if not path.is_dir():
+            raise
+    else:
+        os.chown(path, -1, gid)
+        path.chmod(0o2775)
+
+
+def install_modes(prefix, gid):
+    """Apply the shared installation modes without following symlinks."""
+    for parent, dirs, files in os.walk(prefix, followlinks=False):
+        os.chown(parent, -1, gid)
+        os.chmod(parent, 0o2775)
+        for name in dirs + files:
+            path = Path(parent, name)
+            if path.is_symlink():
+                os.lchown(path, -1, gid)
+            elif path.is_file():
+                executable = path.stat().st_mode & 0o111 and path.suffix != ".la"
+                os.chown(path, -1, gid)
+                path.chmod(0o775 if executable else 0o664)
 
 
 def runtime_modules(record):
@@ -98,7 +129,7 @@ def build(args, work, stage):
     module_name = Path("lammps") / module_version
     module_link = args.module_root / module_name if args.module_root else None
     if module_link:
-        module_link.parent.mkdir(parents=True, exist_ok=True)
+        shared_directory(module_link.parent, args.gid)
         if os.path.lexists(module_link):
             raise ValueError(f"Module path already exists: {module_link}")
 
@@ -133,8 +164,12 @@ def build(args, work, stage):
     receipt.update({"compiler": args.compiler, "target": args.target, "prefix": str(args.prefix),
                     "executable": args.executable,
                     "modulefile": str(module_path), "required_modules": required,
+                    "module_name": str(module_name),
+                    "module_root": str(args.module_root or args.prefix / "modulefiles"),
+                    "group": grp.getgrgid(args.gid).gr_name,
                     "packages_sha256": package_hash, "build_directory": str(work)})
     (installed / "build-info.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    install_modes(installed, args.gid)
     return installed, module_path, module_name, module_link, required
 
 
@@ -154,6 +189,7 @@ def main():
     parser.add_argument("--build-root", type=Path, default=ROOT / "build", help="scratch parent for run logs and objects")
     parser.add_argument("--module-root", type=Path, help="also publish the modulefile in this MODULEPATH directory")
     parser.add_argument("--module-version", help="modulefile name under lammps/ (default: release-compiler-target)")
+    parser.add_argument("--group", help="Unix group for published software and modules (default: effective group)")
     parser.add_argument("--jobs", type=int, default=4, help="parallel build jobs (default: 4)")
     args = parser.parse_args()
     if args.offline and args.release == "latest":
@@ -171,6 +207,7 @@ def main():
     if args.module_version is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", args.module_version):
         parser.error("--module-version must be a single module version name")
     args.executable = "bin/lmp" + ("_" + args.machine if args.machine else "")
+    args.gid = grp.getgrnam(args.group).gr_gid if args.group else os.getegid()
 
     args.packages = args.packages.expanduser().resolve(strict=True)
     # Preserve the final component to detect existing symlinks, including broken ones.
@@ -189,7 +226,7 @@ def main():
     if args.prefix.exists() or args.prefix.is_symlink():
         raise ValueError(f"Install prefix already exists: {args.prefix}")
 
-    args.prefix.parent.mkdir(parents=True, exist_ok=True)
+    shared_directory(args.prefix.parent, args.gid)
     lock = args.prefix.with_name(args.prefix.name + ".install-lock")
     lock.mkdir()
     try:
@@ -204,6 +241,11 @@ def main():
             if module_link:
                 try:
                     module_link.symlink_to(args.prefix / module_path)
+                    try:
+                        os.lchown(module_link, -1, args.gid)
+                    except OSError:
+                        module_link.unlink()
+                        raise
                 except OSError:
                     args.prefix.rename(installed)
                     raise

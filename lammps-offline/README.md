@@ -161,21 +161,72 @@ Check `slurm-<jobid>.out` for resolved Cray MPICH and CUDA GTL libraries, Kokkos
 
 After the home tests pass, rebuild the validated variants using the same source bundle, compiler, modules, and package configuration. Keep any `--packages` argument that you used for the rehearsal. Set `APP_ROOT` to the site's writable LAMMPS software directory. CMake configures each build for its final install prefix, and the installer stages the files before publishing them there.
 
+Match your existing site layout by setting the install prefix and module name independently. In this example, the module and directory version use the upstream date and update number (`30Sep2026_update1`), with distinct names for the CPU and GPU variants. The executable names can stay the same between releases.
+
 ```bash
+tag=stable_30Sep2026_update1
+version=${tag#*_}
+compiler=gnu
 APP_ROOT=/path/to/existing/lammps
 APP_MODULE_ROOT=/path/to/site/modulefiles
-shared_root="$APP_ROOT/$tag"
+APP_GROUP=YOUR_SOFTWARE_GROUP
+shared_root="$APP_ROOT/$version"
 
 for target in cpu gpu; do
   python3 install.py --offline --release "$tag" \
     --compiler "$compiler" --target "$target" \
     --prefix "$shared_root/$compiler-$target" \
     --module-root "$APP_MODULE_ROOT" \
+    --module-version "$version-$compiler-$target" \
+    --group "$APP_GROUP" \
     --build-root "$BUILD_ROOT" --jobs 8 || break
 done
 ```
 
-Set `smoke_root="$shared_root"` and rerun the Slurm checks against the shared binaries. Compare `build-info.json` for each home and shared variant to confirm the source archive, package configuration, and required modules match.
+Use `--online` instead of `--offline` if the validated release can be downloaded on the build node. Supply the same explicit tag. You can choose any new site-specific prefix and module version. Existing installations and module names are protected from replacement.
+
+As with the Gmsh and ADMesh installer, the published tree is assigned to `--group` (the effective Unix group when omitted). Newly created shared parent directories and installed directories use `2775`, executables use `0775`, and ordinary files, including the modulefile, use `0664`. Symbolic links are assigned to the same group without following their targets. Existing site-owned ancestors keep their permissions and group. Build work directories and logs remain private. The selected group and public module path are recorded in `build-info.json`.
+
+For the example GNU/H200 module, the resulting paths are:
+
+```text
+<APP_ROOT>/30Sep2026_update1/gnu-gpu/bin/lmp_kokkos_cuda_cray
+<APP_ROOT>/30Sep2026_update1/gnu-gpu/modulefiles/lammps/30Sep2026_update1-gnu-gpu
+<APP_MODULE_ROOT>/lammps/30Sep2026_update1-gnu-gpu -> the modulefile above
+```
+
+### Validate the shared installation and publish user examples
+
+Set `smoke_root="$shared_root"` and repeat the CPU and GPU Slurm checks against the shared binaries. Compare `build-info.json` for each home and shared variant to confirm the source archive, package configuration, and required modules match.
+
+After each successful `smoke.sbatch` run, the script generates a standalone `run.sbatch` and a companion `in.smoke` in a new job-specific directory under `lammps-examples/` in the submission directory. The example uses the recorded module name, module root, executable, required environment and the tested Slurm/Kokkos layout. It leaves the project account for each user to specify. The module prerequisites are listed in comments so users can select their site's programming environment before submitting. The example loads the application module.
+
+To publish the four-GPU example alongside the shared GPU installation, set the actual site GRES and example directory when submitting the smoke test. This also lets the example retain the exact GPU type. Without `LAMMPS_EXAMPLE_GRES`, the generated example uses `gpu:<count>`.
+
+```bash
+gpu_prefix="$shared_root/$compiler-gpu"
+gpu_gres=gpu:YOUR_H200_GRES_TYPE:2
+
+LAMMPS_EXAMPLE_DIR="$gpu_prefix/examples" LAMMPS_EXAMPLE_GRES="$gpu_gres" \
+  MPICH_GPU_SUPPORT_ENABLED=1 GPUS_PER_NODE=2 \
+  sbatch --wait -A "$account" -p "$gpu_partition" \
+    --nodes=2 --ntasks=4 --ntasks-per-node=2 --gres="$gpu_gres" \
+    smoke.sbatch "$compiler" gpu "$gpu_prefix/bin/lmp_kokkos_cuda_cray" \
+    --nodes=2 --ntasks-per-node=2 --gpu-bind=none
+```
+
+For the CPU example, set `LAMMPS_EXAMPLE_DIR="$shared_root/$compiler-cpu/examples"` when submitting the CPU smoke test. When publishing inside a shared installation, the examples receive its selected group and the same shared permissions. The job log prints the exact generated directory. Give users that path; they can copy the directory, choose the required environment, then submit:
+
+```bash
+cp -r /path/to/generated/example "$SCRATCH/lammps-example"
+cd "$SCRATCH/lammps-example"
+# Select the programming environment listed in run.sbatch first.
+sbatch -A YOUR_PROJECT run.sbatch
+# Or use your own LAMMPS input file:
+sbatch -A YOUR_PROJECT run.sbatch in.my_simulation
+```
+
+The generated job has the five-minute smoke-test time limit. For other workloads, edit its wall time and resource requirements, and keep the `srun` and Kokkos GPU counts consistent with the new allocation. Add any site-specific QOS, constraints, or account options required for the user's jobs.
 
 ## Build online
 

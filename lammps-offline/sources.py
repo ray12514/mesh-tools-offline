@@ -18,7 +18,7 @@ RELEASE = re.compile(r"(?:stable|patch)_\d{1,2}[A-Z][a-z]{2}\d{4}(?:_update\d+)?
 FILES = (
     "README.md", "prepare.py", "sources.py", "install.py", "build.sh",
     "load-env.sh", "packages.cmake", "cmake/h200.cmake", "cmake/cray-link.sh",
-    "smoke.sh", "smoke.sbatch", "in.smoke",
+    "smoke.sh", "smoke.sbatch", "in.smoke", "write-example.py",
 )
 
 
