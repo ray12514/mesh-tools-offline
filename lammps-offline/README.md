@@ -117,14 +117,14 @@ MPICH_GPU_SUPPORT_ENABLED=0 GPUS_PER_NODE=1 \
 
 ### Two H200 GPUs across two nodes
 
-Check the site's GPU partition and GRES spelling with `sinfo -o '%P %G'`. Request one GPU on each of two nodes and one MPI rank on each node. The Kokkos `g` value is the number of GPUs **per node**, so `GPUS_PER_NODE=1` is correct for this test even though the allocation contains two GPUs. Enable GPU-aware MPI in both Cray MPICH and Kokkos.
+Check the site's GPU partition and GRES spelling with `sinfo -o '%P %G'`. Request one GPU on each of two nodes and one MPI rank on each node. The Kokkos `g` value is the number of GPUs **per node**, so `GPUS_PER_NODE=1` is correct for this test even though the allocation contains two GPUs. Enable GPU-aware MPI in both Cray MPICH and Kokkos. The [node selection example below](#use-both-h200-gpus-on-each-of-two-nodes) also applies to this layout.
 
 ```bash
-MPICH_GPU_SUPPORT_ENABLED=1 GPUS_PER_NODE=1 \
+MPICH_OFI_SKIP_NIC_SYMMETRY_TEST=0 MPICH_GPU_SUPPORT_ENABLED=1 GPUS_PER_NODE=1 \
   sbatch --wait -A "$account" -p "$gpu_partition" \
     --nodes=2 --ntasks=2 --ntasks-per-node=1 --gres="$gpu_gres" \
     smoke.sbatch "$compiler" gpu "$smoke_root/$compiler-gpu/bin/lmp_kokkos_cuda_cray" \
-    --nodes=2 --ntasks-per-node=1 --gpu-bind=none
+    --nodes=2 --ntasks-per-node=1 --gpu-bind=none --kill-on-bad-exit=1
 ```
 
 For comparison, run two GPUs on a single node if the partition supports it:
@@ -142,18 +142,26 @@ MPICH_GPU_SUPPORT_ENABLED=1 GPUS_PER_NODE=2 \
 Allocate two GPUs per node and launch two MPI ranks per node, for four GPUs and four ranks in total. Keep both allocated GPUs visible to the ranks on each node so Kokkos can select its GPU from the local MPI rank.
 
 ```bash
-MPICH_GPU_SUPPORT_ENABLED=1 GPUS_PER_NODE=2 \
+gpu_gres_two=gpu:YOUR_H200_GRES_TYPE:2
+node_options=()
+# node_options=(--nodelist=NODE_A,NODE_B)  # Request two known-good H200 nodes.
+# node_options=(--exclude=NODE_X)          # Let Slurm choose while avoiding this node.
+
+MPICH_OFI_SKIP_NIC_SYMMETRY_TEST=0 MPICH_GPU_SUPPORT_ENABLED=1 GPUS_PER_NODE=2 \
   sbatch --wait -A "$account" -p "$gpu_partition" \
-    --nodes=2 --ntasks=4 --ntasks-per-node=2 --gres=gpu:YOUR_H200_GRES_TYPE:2 \
+    --nodes=2 --ntasks=4 --ntasks-per-node=2 --gres="$gpu_gres_two" \
+    "${node_options[@]}" \
     smoke.sbatch "$compiler" gpu "$smoke_root/$compiler-gpu/bin/lmp_kokkos_cuda_cray" \
-    --nodes=2 --ntasks-per-node=2 --gpu-bind=none
+    --nodes=2 --ntasks-per-node=2 --gpu-bind=none --kill-on-bad-exit=1
 ```
+
+To select a pair or exclude a node, replace the hostnames and uncomment the corresponding `node_options` assignment. These allocation options go before `smoke.sbatch`. Put `--kill-on-bad-exit=1` after the LAMMPS binary so the wrapper forwards it to `srun`, which stops the remaining ranks promptly when one exits with an error. `MPICH_OFI_SKIP_NIC_SYMMETRY_TEST=0` keeps the Cray MPICH NIC symmetry check enabled. [Slurm allocation options](https://slurm.schedmd.com/sbatch.html) · [Slurm step options](https://slurm.schedmd.com/srun.html) · [Cray MPICH NIC settings](https://cpe.ext.hpe.com/docs/25.09/mpt/mpich/intro_mpi.html)
 
 The smoke script prints its full launch command in the job log. In an existing two-node allocation with the corresponding modules loaded, the equivalent direct command is:
 
 ```bash
-export MPICH_GPU_SUPPORT_ENABLED=1
-srun --nodes=2 --ntasks=4 --ntasks-per-node=2 --gpu-bind=none \
+export MPICH_OFI_SKIP_NIC_SYMMETRY_TEST=0 MPICH_GPU_SUPPORT_ENABLED=1
+srun --nodes=2 --ntasks=4 --ntasks-per-node=2 --gpu-bind=none --kill-on-bad-exit=1 \
   "$smoke_root/$compiler-gpu/bin/lmp_kokkos_cuda_cray" \
   -k on g 2 -sf kk -pk kokkos gpu/aware on \
   -var lj_style lj/cut/kk -log none -in in.smoke
@@ -163,7 +171,7 @@ The `-k on g 2` argument initializes Kokkos for two GPUs per node, `-sf kk` sele
 
 Pass `--mpi=PLUGIN` after the binary if your site requires a specific Slurm MPI plugin. An existing interactive allocation can use `source ./load-env.sh gnu gpu` and `./smoke.sh gpu /path/to/lmp_kokkos_cuda_cray`.
 
-Check `lammps-smoke-<jobid>/batch.log` for resolved Cray MPICH and CUDA GTL libraries, Kokkos reporting its GPUs, and one `Loop time of` line reporting the intended MPI rank count. Verify the application step's actual node and task counts with `sacct -j <jobid> --format=JobID,State,ExitCode,NNodes,NTasks,NodeList,AllocTRES`. With two nodes and both GPUs per node, expect four MPI tasks and four GPUs allocated in total. If it fails, repeat the same two-node command with `MPICH_GPU_SUPPORT_ENABLED=0` to test host-staged MPI communication. These small simulations validate application startup and communication with the selected layout. [Slurm GRES allocation](https://slurm.schedmd.com/sbatch.html) · [Slurm accounting](https://slurm.schedmd.com/sacct.html)
+Check `lammps-smoke-<jobid>/batch.log` for resolved Cray MPICH and CUDA GTL libraries, Kokkos reporting its GPUs, and one `Loop time of` line reporting the intended MPI rank count. Verify the application step's actual node and task counts with `sacct -j <jobid> --format=JobID,State,ExitCode,NNodes,NTasks,NodeList,AllocTRES`. With two nodes and both GPUs per node, expect four MPI tasks and four GPUs allocated in total. If Cray MPICH reports mismatched NIC counts during startup, retry on a known-good pair and send site support the job ID, node names, and NIC counts from `batch.log`. For a GPU-aware MPI failure on a matching pair, repeat the same two-node command with `MPICH_GPU_SUPPORT_ENABLED=0` to test host-staged MPI communication. These small simulations validate application startup and communication with the selected layout. [Slurm GRES allocation](https://slurm.schedmd.com/sbatch.html) · [Slurm accounting](https://slurm.schedmd.com/sacct.html)
 
 ## Build and install in the shared software tree
 
