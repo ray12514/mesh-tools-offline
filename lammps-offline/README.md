@@ -205,24 +205,35 @@ For the example GNU/H200 module, the resulting paths are:
 
 ### Build a feature release online
 
-For a feature release, pass its full `patch_...` tag to `--release`. The installer resolves `latest` to a stable release. This GNU/H200 example uses `patch_13Nov2026` and the site paths and group set above. [LAMMPS feature release](https://github.com/lammps/lammps/releases/tag/patch_13Nov2026)
+For a feature release, pass its full `patch_...` tag to `--release`. The installer resolves `latest` to a stable release. This example builds the GNU CPU and H200 Kokkos GPU variants of `patch_13Nov2026` using the site paths and group set above. [LAMMPS feature release](https://github.com/lammps/lammps/releases/tag/patch_13Nov2026)
 
 ```bash
 tag=patch_13Nov2026
 site_version=13Nov2026-fran
-module_version=13Nov2026-h200
+cpu_module_version=13Nov2026-gnu-cpu
+gpu_module_version=13Nov2026-h200
+compiler=gnu
 shared_root="$APP_ROOT/$site_version"
 
-python3 install.py --online --release "$tag" \
-  --compiler gnu --target gpu \
-  --prefix "$shared_root/gnu-gpu" \
-  --module-root "$APP_MODULE_ROOT" \
-  --module-version "$module_version" \
-  --group "$APP_GROUP" \
-  --build-root "$BUILD_ROOT" --jobs 8
+(
+  build_variant() {
+    local target=$1 module_version=$2
+
+    python3 install.py --online --release "$tag" \
+      --compiler "$compiler" --target "$target" \
+      --prefix "$shared_root/$compiler-$target" \
+      --module-root "$APP_MODULE_ROOT" \
+      --module-version "$module_version" \
+      --group "$APP_GROUP" \
+      --build-root "$BUILD_ROOT" --jobs 8
+  }
+
+  build_variant cpu "$cpu_module_version" &&
+    build_variant gpu "$gpu_module_version"
+)
 ```
 
-Set `site_version` to choose the version directory under `APP_ROOT`. Set `module_version` to choose the label users load, such as `module load lammps/13Nov2026-h200`. The executable reports the upstream LAMMPS version, and `build-info.json` records the exact source tag.
+The GPU build starts after the CPU install succeeds. Set `site_version` to choose the parent directory under `APP_ROOT`. Set `cpu_module_version` and `gpu_module_version` to choose the labels users load independently. This example publishes `lammps/13Nov2026-gnu-cpu` and `lammps/13Nov2026-h200`. Each executable reports the upstream LAMMPS version, and its `build-info.json` records the exact source tag.
 
 ### Validate the shared installation and publish user examples
 
