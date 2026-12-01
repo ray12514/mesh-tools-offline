@@ -7,7 +7,7 @@ Build LAMMPS with `cc` and `CC`, Cray MPICH, and a separate install prefix for e
 | Generic CPU | `bin/lmp` | MPI with KISS FFT (Kokkos disabled) |
 | NVIDIA H200 | `bin/lmp_kokkos_cuda_cray` | KISS FFT for regular styles, cuFFT for Kokkos, and bundled Kokkos targeting `HOPPER90` |
 
-Both targets enable `COLLOID`, `KSPACE`, `MANYBODY`, `MOLECULE`, `PHONON`, `RIGID`, `SHOCK`, and `MISC`. Pass `--machine NAME` to set the LAMMPS binary suffix for an existing site naming convention.
+Both targets enable `COLLOID`, `KSPACE`, `MANYBODY`, `MC`, `MOLECULE`, `PHONON`, `RIGID`, `SHOCK`, and `MISC`. Pass `--machine NAME` to set the LAMMPS binary suffix for an existing site naming convention.
 
 The setup resolves the latest stable release when connected, or uses a pinned archive that you stage ahead of time. On November 19, 2026, the latest stable release was `stable_30Sep2026_update1`. [LAMMPS release](https://github.com/lammps/lammps/releases/tag/stable_30Sep2026_update1)
 
