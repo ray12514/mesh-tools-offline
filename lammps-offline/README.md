@@ -272,38 +272,40 @@ The GPU build starts after the CPU install succeeds. Set `site_version` to choos
 
 Set `smoke_root="$shared_root"` and repeat the Slurm checks for each shared binary you built. For the same release, compare the home and shared `build-info.json` files to confirm the source archive, package configuration, and required modules match. If you chose a newer feature release for the shared build, use the same test layout against the new binaries.
 
-Each successful smoke test generates `run.sbatch` and `in.smoke`. Set `LAMMPS_EXAMPLE_DIR` to publish them alongside each shared install. The batch log prints the generated directory. The run script loads the recorded modules, checks that the application module selects the expected executable, and launches the tested Slurm/Kokkos layout with `srun`.
+#### Generate user examples from an existing install
 
-This example publishes a two-rank CPU job and a GPU job with one H200 per node across two nodes. Set `gpu_gres_one` to Fran's GRES spelling for one H200 per node.
+Run the generator on the login node after validating the shared builds. It reads each installation's `build-info.json` and writes `run.sbatch` and `in.smoke`. Use the shared root, compiler, and partition values from the build and smoke-test sections. Replace the placeholder in `gpu_gres_two` with the site's GPU type.
 
 ```bash
 cpu_prefix="$shared_root/$compiler-cpu"
 gpu_prefix="$shared_root/$compiler-gpu"
-gpu_gres_one=gpu:YOUR_H200_GRES_TYPE:1
+gpu_gres_two=gpu:YOUR_H200_GRES_TYPE:2
 
 LAMMPS_EXAMPLE_DIR="$cpu_prefix/examples" \
-  sbatch --wait -A "$account" -p "$cpu_partition" --nodes=1 --ntasks=2 \
-    smoke.sbatch "$compiler" cpu "$cpu_prefix/bin/lmp" --kill-on-bad-exit=1
+  python3 write-example.py --generate-only "$cpu_prefix" --partition "$cpu_partition"
 
-LAMMPS_EXAMPLE_DIR="$gpu_prefix/examples" LAMMPS_EXAMPLE_GRES="$gpu_gres_one" \
-  MPICH_OFI_SKIP_NIC_SYMMETRY_TEST=0 MPICH_GPU_SUPPORT_ENABLED=1 GPUS_PER_NODE=1 \
-  sbatch --wait -A "$account" -p "$gpu_partition" \
-    --nodes=2 --ntasks=2 --ntasks-per-node=1 --gres="$gpu_gres_one" \
-    smoke.sbatch "$compiler" gpu "$gpu_prefix/bin/lmp_kokkos_cuda_cray" \
-    --nodes=2 --ntasks-per-node=1 --gpu-bind=none --kill-on-bad-exit=1
+LAMMPS_EXAMPLE_DIR="$gpu_prefix/examples" \
+  python3 write-example.py --generate-only "$gpu_prefix" --partition "$gpu_partition" \
+    --gres "$gpu_gres_two" --kokkos-gpus-per-node 1
 ```
 
-To publish a four-GPU example, use the [two GPUs per node command](#use-both-h200-gpus-on-each-of-two-nodes) with the same GPU example directory and set `LAMMPS_EXAMPLE_GRES` to the matching two-GPU GRES. Examples published under a shared install inherit its group and permissions.
+The CPU example runs one MPI rank per physical core on a 192-core Fran node. The GPU example runs four MPI ranks across two exclusive nodes, with two ranks sharing one H200 on each node. The GRES reserves both GPUs per node. Set `--kokkos-gpus-per-node 2` when generating the GPU example to use both GPUs on each node with one rank per GPU. LAMMPS recommends CUDA MPS for performance when ranks share a GPU. [Fran hardware](https://centers.hpc.mil/systems/hardware.html) · [LAMMPS Kokkos](https://docs.lammps.org/Speed_kokkos.html)
 
-Give users the generated directory for the variant they want. They can copy it to a writable location and submit the job with their project account.
+Each example uses the module and executable names recorded at install time. Submit from Fran's default Cray module environment with the shared module tree available. The GNU job swaps to `PrgEnv-gnu`, and the GPU job loads the Hopper accelerator and CUDA modules. Examples published under a shared install inherit its group and permissions.
+
+A successful `smoke.sbatch` run also generates an example from its tested layout. Set `LAMMPS_EXAMPLE_DIR` to publish it in a specific directory and `LAMMPS_EXAMPLE_GRES` to set the GPU reservation independently of `GPUS_PER_NODE`.
+
+Give each user the directory printed by the generator. They can copy the two files to a writable location and submit the included smoke input or pass an input of their own.
 
 ```bash
 cp -r /path/to/generated/example "$SCRATCH/lammps-example"
 cd "$SCRATCH/lammps-example"
 sbatch -A YOUR_PROJECT run.sbatch
+# Use a different input file:
+sbatch -A YOUR_PROJECT run.sbatch in.my_simulation
 ```
 
-To supply a different input, use `sbatch -A YOUR_PROJECT run.sbatch in.my_simulation`. The example requests five minutes. Adjust its allocation and matching `srun` or Kokkos options for larger jobs.
+Use `sbatch --export=ALL` to request submission-environment inheritance explicitly. The example requests five minutes. Adjust its allocation and matching `srun` or Kokkos options for larger jobs.
 
 ## Build online
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Generate a reusable user job after a successful LAMMPS smoke test."""
+"""Generate a standalone LAMMPS job from an installed build receipt."""
 
+import argparse
 import grp
 import json
 import os
@@ -9,148 +10,108 @@ import shlex
 import shutil
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
-from install import install_modes, runtime_modules, shared_directory
+from install import install_modes, shared_directory
 from sources import ROOT
 
 
-def module_key(module):
-    name = module.partition("/")[0]
-    for family in ("PrgEnv-", "craype-network-", "craype-accel-"):
-        if name.startswith(family):
-            return family
-    return name
+@dataclass
+class Layout:
+    nodes: int
+    ranks: int
+    tasks_per_node: int | None = None
+    cpus_per_task: int | None = None
+    partition: str | None = None
+    gres: str | None = None
+    kokkos_gpus: int = 0
+    gpu_aware: str = "0"
+    physical_cores: bool = False
 
 
-def startup_modules(info, record):
-    modules = list(info["required_modules"])
-    if record:
-        modules.extend(runtime_modules(Path(record)))
-    selected = {}
-    for module in modules:
-        selected.setdefault(module_key(module), module)
-    order = {"craype-network-": 0, "cpe": 1, "PrgEnv-": 2,
-             "gcc": 3, "gcc-native": 3, "cce": 3, "cuda": 5, "craype-accel-": 6}
-    return sorted(selected.values(), key=lambda module: order.get(module_key(module), 4))
-
-
-def job_script(info, target, srun_flags):
-    env = os.environ
+def job_script(info, layout, srun_flags):
+    target = info["target"]
     gpu = target == "gpu"
-    nodes = int(env.get("SLURM_JOB_NUM_NODES", "1"))
-    ranks = int(env.get("SLURM_NTASKS", "1" if gpu else "2"))
-    gpus = int(env.get("GPUS_PER_NODE", "1")) if gpu else 0
-    mpi_gpu = env.get("MPICH_GPU_SUPPORT_ENABLED", "0") if gpu else "0"
-    module_path = Path(info["modulefile"])
-    module_name = info.get("module_name", str(module_path.relative_to("modulefiles")))
-    module_root = info.get("module_root", str(Path(info["prefix"]) / "modulefiles"))
+    module_name = info.get("module_name") or str(Path(info["modulefile"]).relative_to("modulefiles"))
     executable = Path(info["executable"]).name
 
     lines = ["#!/bin/bash -l", f"#SBATCH --job-name=lammps-{target}",
-             "#SBATCH --time=00:05:00", f"#SBATCH --nodes={nodes}",
-             f"#SBATCH --ntasks={ranks}"]
-    tasks_per_node = env.get("SLURM_NTASKS_PER_NODE")
-    if tasks_per_node:
-        lines.append(f"#SBATCH --ntasks-per-node={int(tasks_per_node)}")
-    if env.get("SLURM_CPUS_PER_TASK"):
-        lines.append(f"#SBATCH --cpus-per-task={int(env['SLURM_CPUS_PER_TASK'])}")
-    partition = env.get("SLURM_JOB_PARTITION")
-    if partition:
-        if not re.fullmatch(r"[A-Za-z0-9_,.+-]+", partition):
+             "#SBATCH --account=YOUR_PROJECT",
+             "#SBATCH --time=00:05:00", f"#SBATCH --nodes={layout.nodes}",
+             f"#SBATCH --ntasks={layout.ranks}", "#SBATCH --exclusive"]
+    if layout.tasks_per_node:
+        lines.append(f"#SBATCH --ntasks-per-node={layout.tasks_per_node}")
+    if layout.cpus_per_task:
+        lines.append(f"#SBATCH --cpus-per-task={layout.cpus_per_task}")
+    if layout.physical_cores:
+        lines.append("#SBATCH --threads-per-core=1")
+    if layout.partition:
+        if not re.fullmatch(r"[A-Za-z0-9_,.+-]+", layout.partition):
             raise ValueError("Unexpected Slurm partition name")
-        lines.append(f"#SBATCH --partition={partition}")
+        lines.append(f"#SBATCH --partition={layout.partition}")
     if gpu:
-        gres = env.get("LAMMPS_EXAMPLE_GRES", f"gpu:{gpus}")
-        if not re.fullmatch(r"gpu:(?:[A-Za-z0-9_.+-]+:)?[1-9][0-9]*", gres):
-            raise ValueError("Use a GPU GRES such as gpu:h200:2 for LAMMPS_EXAMPLE_GRES")
-        if int(gres.rsplit(":", 1)[1]) != gpus:
-            raise ValueError("LAMMPS_EXAMPLE_GRES must match GPUS_PER_NODE")
-        lines.append(f"#SBATCH --gres={gres}")
+        if not re.fullmatch(r"gpu:(?:[A-Za-z0-9_.+-]+:)?[1-9][0-9]*", layout.gres or ""):
+            raise ValueError("Use a GPU GRES such as gpu:h200:2")
+        reserved = int(layout.gres.rsplit(":", 1)[1])
+        if not 1 <= layout.kokkos_gpus <= reserved:
+            raise ValueError(f"Kokkos GPUs per node must be between 1 and the {reserved} GPUs reserved by GRES")
+        if layout.gpu_aware not in ("0", "1"):
+            raise ValueError("Set MPICH_GPU_SUPPORT_ENABLED to 0 or 1")
+        lines.append(f"#SBATCH --gres={layout.gres}")
 
-    modules = startup_modules(info, env.get("LAMMPS_EXAMPLE_MODULES_FILE"))
-    accel_module = next((module for module in modules if module.startswith("craype-accel-")), "")
     lines.extend([
         "",
-        "# Submit from this directory: sbatch -A YOUR_PROJECT run.sbatch [input-file]",
-        "set -eo pipefail",
+        "# Submit from this directory with sbatch -A YOUR_PROJECT run.sbatch [input-file].",
+        "set -e  # Stop if module setup fails.",
         "",
-        "load_module() {",
-        "    local wanted=$1 loaded",
-        "    local -a current",
-        '    IFS=: read -r -a current <<< "${LOADEDMODULES:-}"',
-        '    for loaded in "${current[@]}"; do',
-        '        if [[ $loaded == "$wanted" || ${loaded%%/*} == "$wanted" ]]; then',
-        "            return",
-        "        fi",
-        '        if [[ ${loaded%%/*} == "${wanted%%/*}" ||',
-        '              ( $loaded == PrgEnv-* && $wanted == PrgEnv-* ) ||',
-        '              ( $loaded == craype-network-* && $wanted == craype-network-* ) ]]; then',
-        '            module swap "$loaded" "$wanted"',
-        "            return",
-        "        fi",
-        "    done",
-        '    module load "$wanted"',
-        "}",
-        "",
-        'IFS=: read -r -a loaded_modules <<< "${LOADEDMODULES:-}"',
-        'for loaded in "${loaded_modules[@]}"; do',
-        '    case "$loaded" in',
-        '        lammps/*) module unload "$loaded" ;;',
     ])
-    if not gpu:
-        lines.append('        craype-accel-*) module unload "$loaded" ;;')
-    elif accel_module:
-        wanted = shlex.quote(accel_module)
-        lines.extend([
-            "        craype-accel-*)",
-            f'            if [[ $loaded != {wanted} && ${{loaded%%/*}} != {wanted} ]]; then',
-            '                module unload "$loaded"',
-            "            fi",
-            "            ;;",
-        ])
-    lines.extend(["    esac", "done", ""])
-    lines.extend(f"load_module {shlex.quote(module)}" for module in modules)
-    lines.extend([
-        f"module use {shlex.quote(module_root)}",
-        f"module load {shlex.quote(module_name)}",
-        f"if [[ $(command -v {shlex.quote(executable)}) != {shlex.quote(str(Path(info['prefix']) / info['executable']))} ]]; then",
-        '    echo "LAMMPS module did not select the expected executable." >&2',
-        "    exit 1",
-        "fi",
-        "",
-        f"export MPICH_GPU_SUPPORT_ENABLED={mpi_gpu}",
-    ])
-    if nodes > 1:
-        lines.append("export MPICH_OFI_SKIP_NIC_SYMMETRY_TEST=0")
-    lines.append('input=${1:-in.smoke}')
-    command = ["srun", f"--ntasks={ranks}", *srun_flags, executable]
+    if info["compiler"] == "gnu":
+        lines.extend(["# Start from Fran's default Cray environment and switch to GNU.",
+                      "module swap PrgEnv-cray PrgEnv-gnu"])
+    else:
+        lines.append("# Use Fran's default PrgEnv-cray for this build.")
     if gpu:
-        command += ["-k", "on", "g", str(gpus), "-sf", "kk", "-pk", "kokkos",
-                    "gpu/aware", "on" if mpi_gpu == "1" else "off"]
-    lines.append(shlex.join(command) + ' -in "$input"')
+        cuda = next((name for name in info["required_modules"]
+                     if name.partition("/")[0] in ("cuda", "cudatoolkit")), "cuda/12.9")
+        lines.extend(["# Select the Hopper accelerator environment for the H200.",
+                      f"module load craype-accel-nvidia90 {shlex.quote(cuda)}"])
+    private_modules = Path(info["prefix"]) / "modulefiles"
+    if Path(info.get("module_root", private_modules)) == private_modules:
+        lines.append(f"module use {shlex.quote(str(private_modules))}")
+    lines.extend([f"module load {shlex.quote(module_name)}", ""])
+    if layout.physical_cores:
+        lines.append("export OMP_NUM_THREADS=1  # One thread per MPI rank.")
+    if gpu:
+        lines.append(f"export MPICH_GPU_SUPPORT_ENABLED={layout.gpu_aware}  # Allow GPU buffers in MPI when set to 1.")
+    else:
+        lines.append("export MPICH_GPU_SUPPORT_ENABLED=0  # Use host buffers for the CPU build.")
+    if layout.nodes > 1:
+        lines.append("export MPICH_OFI_SKIP_NIC_SYMMETRY_TEST=0  # Check for matching NIC counts.")
+    lines.append("")
+    lines.append("# Use the included in.smoke or pass an input file after run.sbatch.")
+    command = ["srun", *srun_flags, executable]
+    if gpu:
+        lines.append(f"# {executable} is LAMMPS Kokkos. The g value selects GPUs used per node.")
+        aware = "on" if layout.gpu_aware == "1" else "off"
+        kokkos = ["-k", "on", "g", str(layout.kokkos_gpus), "-sf", "kk",
+                  "-pk", "kokkos", "gpu/aware", aware]
+        lines.extend([shlex.join(command) + " \\", "    " + shlex.join(kokkos) + ' -in "${1:-in.smoke}"'])
+    else:
+        lines.append(f"# {executable} is the CPU LAMMPS executable.")
+        lines.append(shlex.join(command) + ' -in "${1:-in.smoke}"')
     return "\n".join(lines) + "\n"
 
 
-def main():
-    target, binary, *srun_flags = sys.argv[1:]
-    prefix = Path(binary).absolute().parent.parent
-    receipt = prefix / "build-info.json"
-    if not receipt.is_file():
-        print(f"Skipped user example: no installation receipt at {receipt}")
-        return
-    info = json.loads(receipt.read_text())
-    if info["target"] != target:
-        raise ValueError(f"Target does not match {receipt}")
-    default_root = Path(os.environ.get("SLURM_SUBMIT_DIR", os.getcwd())) / "lammps-examples"
+def publish(info, layout, srun_flags, default_root, job_id):
+    target = info["target"]
+    script = job_script(info, layout, srun_flags)
     root = Path(os.environ.get("LAMMPS_EXAMPLE_DIR") or default_root).expanduser().resolve()
-    group = info.get("group") if Path(info["prefix"]) in root.parents else None
+    group = info.get("group") if Path(info["prefix"]).resolve() in root.parents else None
     gid = grp.getgrnam(group).gr_gid if group else os.getegid()
-    script = job_script(info, target, srun_flags)
-    shared_directory(root, gid)
-    job_id = os.environ.get("SLURM_JOB_ID", "manual")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
         raise ValueError("Unexpected Slurm job ID")
+    shared_directory(root, gid)
     output = Path(tempfile.mkdtemp(prefix=f"{target}-{job_id}-", dir=root))
     try:
         (output / "run.sbatch").write_text(script)
@@ -163,8 +124,63 @@ def main():
     print(f"User example written to {output}; copy this directory to a writable work area.")
 
 
+def generate_only(argv):
+    parser = argparse.ArgumentParser(description="Create run.sbatch and in.smoke from an installed variant.")
+    parser.add_argument("--generate-only", action="store_true", help="write files without submitting a job")
+    parser.add_argument("prefix", type=Path, help="installed CPU or GPU variant with build-info.json")
+    parser.add_argument("--partition", help="Slurm partition for the generated example")
+    parser.add_argument("--gres", help="GPUs reserved per node for the GPU example (default: gpu:2)")
+    parser.add_argument("--kokkos-gpus-per-node", type=int, help="GPUs Kokkos uses per node (default: 1)")
+    args = parser.parse_args(argv)
+
+    info = json.loads((args.prefix.expanduser().resolve() / "build-info.json").read_text())
+    if info["target"] not in ("cpu", "gpu"):
+        raise ValueError("Expected a CPU or GPU installation receipt")
+    if info["target"] == "gpu":
+        layout = Layout(nodes=2, ranks=4, tasks_per_node=2, partition=args.partition or "YOUR_GPU_PARTITION",
+                        gres=args.gres or os.environ.get("LAMMPS_EXAMPLE_GRES") or "gpu:2",
+                        kokkos_gpus=1 if args.kokkos_gpus_per_node is None else args.kokkos_gpus_per_node,
+                        gpu_aware="1")
+        flags = ["--kill-on-bad-exit=1", "--gpu-bind=none"]
+    else:
+        if args.gres is not None or args.kokkos_gpus_per_node is not None:
+            parser.error("--gres and --kokkos-gpus-per-node require a GPU build")
+        layout = Layout(nodes=1, ranks=192, cpus_per_task=1, partition=args.partition or "YOUR_CPU_PARTITION",
+                        physical_cores=True)
+        flags = ["--kill-on-bad-exit=1", "--cpu-bind=cores"]
+    publish(info, layout, flags, Path.cwd() / "lammps-examples", "manual")
+
+
+def main(argv):
+    if argv[:1] in (["--generate-only"], ["-h"], ["--help"]):
+        generate_only(argv)
+        return
+
+    target, binary, *srun_flags = argv
+    receipt = Path(binary).absolute().parent.parent / "build-info.json"
+    if not receipt.is_file():
+        print(f"Skipped user example: no installation receipt at {receipt}")
+        return
+    info = json.loads(receipt.read_text())
+    if info["target"] != target:
+        raise ValueError(f"Target does not match {receipt}")
+
+    env = os.environ
+    gpu = target == "gpu"
+    gpus = int(env.get("GPUS_PER_NODE", "1")) if gpu else 0
+    ranks = int(env.get("SLURM_NTASKS", "1" if gpu else "2"))
+    layout = Layout(nodes=int(env.get("SLURM_JOB_NUM_NODES", "1")), ranks=ranks,
+                    tasks_per_node=int(env.get("SLURM_NTASKS_PER_NODE") or 0),
+                    cpus_per_task=int(env.get("SLURM_CPUS_PER_TASK") or 0),
+                    partition=env.get("SLURM_JOB_PARTITION"),
+                    gres=env.get("LAMMPS_EXAMPLE_GRES", f"gpu:{gpus}") if gpu else None,
+                    kokkos_gpus=gpus, gpu_aware=env.get("MPICH_GPU_SUPPORT_ENABLED", "0") if gpu else "0")
+    default_root = Path(env.get("SLURM_SUBMIT_DIR", os.getcwd())) / "lammps-examples"
+    publish(info, layout, [f"--ntasks={ranks}", *srun_flags], default_root, env.get("SLURM_JOB_ID", "manual"))
+
+
 if __name__ == "__main__":
     try:
-        main()
+        main(sys.argv[1:])
     except (OSError, ValueError, KeyError) as error:
         raise SystemExit(str(error)) from None

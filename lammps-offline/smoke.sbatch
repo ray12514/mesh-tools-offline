@@ -38,5 +38,4 @@ source "$root/load-env.sh" "$lane" "$target" "$run_dir/runtime-modules.txt" smok
     LAMMPS_SMOKE_OUTPUT="$run_dir/lammps.out" bash "$root/smoke.sh" "$target" "$binary" "$@"
 )
 LAMMPS_EXAMPLE_DIR="${LAMMPS_EXAMPLE_DIR:-$run_dir/examples}" \
-    LAMMPS_EXAMPLE_MODULES_FILE="$run_dir/runtime-modules.txt" \
     python3 "$root/write-example.py" "$target" "$binary" "$@"
