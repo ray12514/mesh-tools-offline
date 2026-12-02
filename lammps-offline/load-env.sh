@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Source with a compiler lane (gnu or cray) and a target (cpu or gpu).
-# The build passes an optional file to record the selected runtime modules.
+# Pass a file to record runtime modules. For smoke tests, pass "smoke" as the fourth argument.
 case "$1" in
     gnu) prgenv=${PRGENV_MODULE:-PrgEnv-gnu} ;;
     cray) prgenv=${PRGENV_MODULE:-PrgEnv-cray} ;;
@@ -23,8 +23,12 @@ fi
 type module >/dev/null 2>&1 || { echo 'Initialize site environment modules in Bash.' >&2; return 1; }
 
 IFS=: read -r -a loaded_modules <<< "${LOADEDMODULES:-}"
+smoke_modules=()
 for loaded in "${loaded_modules[@]}"; do
     case "$loaded" in
+        craype-network-*)
+            smoke_modules+=("$loaded")
+            ;;
         PrgEnv-*)
             if [[ $loaded != "$prgenv" && ${loaded%%/*} != "$prgenv" ]]; then
                 module swap "$loaded" "$prgenv" || return 1
@@ -44,16 +48,22 @@ runtime_modules=("$prgenv" "$mpi_module")
 read -r -a site_modules <<< "${CRAY_EXTRA_MODULES-libfabric xpmem}"
 if ((${#site_modules[@]})); then
     module load "${site_modules[@]}" || return 1
+    smoke_modules+=("${site_modules[@]}")
 fi
 if [[ $2 == gpu ]]; then
     cuda_module=${CUDA_MODULE:-cuda/12.9}
-    module load "$cuda_module" "${ACCEL_MODULE:-craype-accel-nvidia90}" || return 1
+    accel_module=${ACCEL_MODULE:-craype-accel-nvidia90}
+    module load "$cuda_module" "$accel_module" || return 1
     runtime_modules+=("$cuda_module")
+    smoke_modules+=("$accel_module")
 fi
 if [[ -n ${CMAKE_MODULE:-} ]]; then
     module load "$CMAKE_MODULE" || return 1
 fi
 if [[ -n ${3:-} ]]; then
+    if [[ ${4:-} == smoke ]]; then
+        runtime_modules+=("${smoke_modules[@]}")
+    fi
     printf '%s\n' "${LOADEDMODULES:-}" "${runtime_modules[@]}" > "$3" || return 1
 fi
-unset prgenv mpi_module cuda_module init loaded loaded_modules site_modules runtime_modules
+unset prgenv mpi_module cuda_module accel_module init loaded loaded_modules site_modules runtime_modules smoke_modules

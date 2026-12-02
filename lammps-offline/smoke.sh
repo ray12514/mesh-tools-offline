@@ -58,6 +58,7 @@ fi
 flags=(-var lj_style lj/cut) ranks=${SLURM_NTASKS:-2}
 if [[ $target == gpu ]]; then
     ranks=${SLURM_NTASKS:-1}
+    gpus=${GPUS_PER_NODE:-1}
     mpi_gpu=${MPICH_GPU_SUPPORT_ENABLED:-0}
     case "$mpi_gpu" in
         0) gpu_aware=off ;;
@@ -66,7 +67,7 @@ if [[ $target == gpu ]]; then
     esac
     grep -q 'libmpi_gtl_cuda' <<< "$linkage" || { echo 'Cray CUDA GTL missing.' >&2; exit 1; }
     export MPICH_GPU_SUPPORT_ENABLED=$mpi_gpu
-    flags=(-k on g "${GPUS_PER_NODE:-1}" -sf kk -pk kokkos gpu/aware "$gpu_aware"
+    flags=(-k on g "$gpus" -sf kk -pk kokkos gpu/aware "$gpu_aware"
            -var lj_style lj/cut/kk)
 else
     export MPICH_GPU_SUPPORT_ENABLED=0
@@ -81,5 +82,15 @@ if [[ $(grep -c '^Loop time of ' "$output") != 1 ]]; then
     exit 1
 fi
 if [[ $target == gpu ]]; then
-    grep -q 'GPU(s) per node' "$output" || { echo 'LAMMPS did not report Kokkos GPU execution.' >&2; exit 1; }
+    if ! grep -Fq 'GPU(s) per node' "$output" ||
+        ! grep -Eq '^[[:space:]]*attributes:.*[ ,]kokkos_device([,[:space:]]|$)' "$output"; then
+        echo 'LAMMPS did not report a Kokkos device neighbor list for the GPU smoke test.' >&2
+        exit 1
+    fi
+    if ! grep -Fq "CPU use with $ranks MPI tasks x" "$output"; then
+        echo "Expected $ranks MPI tasks in the LAMMPS run summary." >&2
+        exit 1
+    fi
+    printf 'GPU smoke passed: Kokkos device neighbor list, %s GPU(s) requested per node, %s MPI tasks, gpu/aware %s.\n' \
+        "$gpus" "$ranks" "$gpu_aware"
 fi

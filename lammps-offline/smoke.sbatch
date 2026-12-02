@@ -32,10 +32,11 @@ lane=$1 target=$2 binary=$3
 shift 3
 [[ $binary == /* ]] || binary=$PWD/$binary
 # shellcheck source=load-env.sh
-source "$root/load-env.sh" "$lane" "$target"
+source "$root/load-env.sh" "$lane" "$target" "$run_dir/runtime-modules.txt" smoke
 (
     cd -- "$run_dir"
     LAMMPS_SMOKE_OUTPUT="$run_dir/lammps.out" bash "$root/smoke.sh" "$target" "$binary" "$@"
 )
 LAMMPS_EXAMPLE_DIR="${LAMMPS_EXAMPLE_DIR:-$run_dir/examples}" \
+    LAMMPS_EXAMPLE_MODULES_FILE="$run_dir/runtime-modules.txt" \
     python3 "$root/write-example.py" "$target" "$binary" "$@"

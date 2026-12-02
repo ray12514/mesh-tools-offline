@@ -11,8 +11,28 @@ import sys
 import tempfile
 from pathlib import Path
 
-from install import install_modes, shared_directory
+from install import install_modes, runtime_modules, shared_directory
 from sources import ROOT
+
+
+def module_key(module):
+    name = module.partition("/")[0]
+    for family in ("PrgEnv-", "craype-network-", "craype-accel-"):
+        if name.startswith(family):
+            return family
+    return name
+
+
+def startup_modules(info, record):
+    modules = list(info["required_modules"])
+    if record:
+        modules.extend(runtime_modules(Path(record)))
+    selected = {}
+    for module in modules:
+        selected.setdefault(module_key(module), module)
+    order = {"craype-network-": 0, "cpe": 1, "PrgEnv-": 2,
+             "gcc": 3, "gcc-native": 3, "cce": 3, "cuda": 5, "craype-accel-": 6}
+    return sorted(selected.values(), key=lambda module: order.get(module_key(module), 4))
 
 
 def job_script(info, target, srun_flags):
@@ -27,7 +47,7 @@ def job_script(info, target, srun_flags):
     module_root = info.get("module_root", str(Path(info["prefix"]) / "modulefiles"))
     executable = Path(info["executable"]).name
 
-    lines = ["#!/usr/bin/env bash", f"#SBATCH --job-name=lammps-{target}",
+    lines = ["#!/bin/bash -l", f"#SBATCH --job-name=lammps-{target}",
              "#SBATCH --time=00:05:00", f"#SBATCH --nodes={nodes}",
              f"#SBATCH --ntasks={ranks}"]
     tasks_per_node = env.get("SLURM_NTASKS_PER_NODE")
@@ -48,30 +68,62 @@ def job_script(info, target, srun_flags):
             raise ValueError("LAMMPS_EXAMPLE_GRES must match GPUS_PER_NODE")
         lines.append(f"#SBATCH --gres={gres}")
 
+    modules = startup_modules(info, env.get("LAMMPS_EXAMPLE_MODULES_FILE"))
+    accel_module = next((module for module in modules if module.startswith("craype-accel-")), "")
     lines.extend([
         "",
-        f"# LAMMPS {info['tag']}; {info['compiler']}/{target}",
-        "# Select your site's matching programming environment before submitting.",
-        "# Required modules from this build:",
-        *[f"#   {module}" for module in info["required_modules"]],
-        "# Copy this directory to a writable work directory and cd into it.",
-        "# Submit: sbatch -A YOUR_PROJECT run.sbatch [input-file]",
-        "# Edit the partition, time, allocation, and matching srun/Kokkos options as needed.",
-        "# The default input is the installation smoke test; supply your own for production.",
+        "# Submit from this directory: sbatch -A YOUR_PROJECT run.sbatch [input-file]",
         "set -eo pipefail",
+        "",
+        "load_module() {",
+        "    local wanted=$1 loaded",
+        "    local -a current",
+        '    IFS=: read -r -a current <<< "${LOADEDMODULES:-}"',
+        '    for loaded in "${current[@]}"; do',
+        '        if [[ $loaded == "$wanted" || ${loaded%%/*} == "$wanted" ]]; then',
+        "            return",
+        "        fi",
+        '        if [[ ${loaded%%/*} == "${wanted%%/*}" ||',
+        '              ( $loaded == PrgEnv-* && $wanted == PrgEnv-* ) ||',
+        '              ( $loaded == craype-network-* && $wanted == craype-network-* ) ]]; then',
+        '            module swap "$loaded" "$wanted"',
+        "            return",
+        "        fi",
+        "    done",
+        '    module load "$wanted"',
+        "}",
+        "",
+        'IFS=: read -r -a loaded_modules <<< "${LOADEDMODULES:-}"',
+        'for loaded in "${loaded_modules[@]}"; do',
+        '    case "$loaded" in',
+        '        lammps/*) module unload "$loaded" ;;',
+    ])
+    if not gpu:
+        lines.append('        craype-accel-*) module unload "$loaded" ;;')
+    elif accel_module:
+        wanted = shlex.quote(accel_module)
+        lines.extend([
+            "        craype-accel-*)",
+            f'            if [[ $loaded != {wanted} && ${{loaded%%/*}} != {wanted} ]]; then',
+            '                module unload "$loaded"',
+            "            fi",
+            "            ;;",
+        ])
+    lines.extend(["    esac", "done", ""])
+    lines.extend(f"load_module {shlex.quote(module)}" for module in modules)
+    lines.extend([
         f"module use {shlex.quote(module_root)}",
         f"module load {shlex.quote(module_name)}",
-        "module list",
         f"if [[ $(command -v {shlex.quote(executable)}) != {shlex.quote(str(Path(info['prefix']) / info['executable']))} ]]; then",
         '    echo "LAMMPS module did not select the expected executable." >&2',
         "    exit 1",
         "fi",
-        f"export MPICH_GPU_SUPPORT_ENABLED={mpi_gpu}",
-        'input=${1:-in.smoke}',
         "",
+        f"export MPICH_GPU_SUPPORT_ENABLED={mpi_gpu}",
     ])
-    if gpu:
-        lines.append("# Kokkos g is GPUs per node; use one MPI rank per GPU.")
+    if nodes > 1:
+        lines.append("export MPICH_OFI_SKIP_NIC_SYMMETRY_TEST=0")
+    lines.append('input=${1:-in.smoke}')
     command = ["srun", f"--ntasks={ranks}", *srun_flags, executable]
     if gpu:
         command += ["-k", "on", "g", str(gpus), "-sf", "kk", "-pk", "kokkos",

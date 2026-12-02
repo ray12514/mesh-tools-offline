@@ -171,7 +171,9 @@ The `-k on g 2` argument initializes Kokkos for two GPUs per node, `-sf kk` sele
 
 Pass `--mpi=PLUGIN` after the binary if your site requires a specific Slurm MPI plugin. An existing interactive allocation can use `source ./load-env.sh gnu gpu` and `./smoke.sh gpu /path/to/lmp_kokkos_cuda_cray`.
 
-Check `lammps-smoke-<jobid>/batch.log` for resolved Cray MPICH and CUDA GTL libraries, Kokkos reporting its GPUs, and one `Loop time of` line reporting the intended MPI rank count. Verify the application step's actual node and task counts with `sacct -j <jobid> --format=JobID,State,ExitCode,NNodes,NTasks,NodeList,AllocTRES`. With two nodes and both GPUs per node, expect four MPI tasks and four GPUs allocated in total. If Cray MPICH reports mismatched NIC counts during startup, retry on a known-good pair and send site support the job ID, node names, and NIC counts from `batch.log`. For a GPU-aware MPI failure on a matching pair, repeat the same two-node command with `MPICH_GPU_SUPPORT_ENABLED=0` to test host-staged MPI communication. These small simulations validate application startup and communication with the selected layout. [Slurm GRES allocation](https://slurm.schedmd.com/sbatch.html) · [Slurm accounting](https://slurm.schedmd.com/sacct.html)
+Check `lammps-smoke-<jobid>/batch.log` for resolved Cray MPICH and CUDA GTL libraries and the `GPU smoke passed` summary. In `lammps.out`, `will use up to ... GPU(s) per node` reports the Kokkos GPU request. The `lj/cut/kk` neighbor list reports `kokkos_device` when it runs on the device. The test also checks for one completed `Loop time of` line and the intended count on the `MPI tasks` line. Verify the application step's actual node and task counts with `sacct -j <jobid> --format=JobID,State,ExitCode,NNodes,NTasks,NodeList,AllocTRES`. With two nodes and both GPUs per node, expect four MPI tasks and four GPUs allocated in total. If Cray MPICH reports mismatched NIC counts during startup, retry on a known-good pair and send site support the job ID, node names, and NIC counts from `batch.log`. For a GPU-aware MPI failure on a matching pair, repeat the same two-node command with `MPICH_GPU_SUPPORT_ENABLED=0` to test host-staged MPI communication. These small simulations validate application startup and communication with the selected layout. [Slurm GRES allocation](https://slurm.schedmd.com/sbatch.html) · [Slurm accounting](https://slurm.schedmd.com/sacct.html)
+
+For an optional CXI diagnostic, export `MPICH_OFI_VERBOSE=1` and `MPICH_OFI_NIC_VERBOSE=2` before submitting. Look in `batch.log` for the libfabric provider and rank-to-NIC assignment. For a longer test, `MPICH_OFI_CXI_COUNTER_REPORT=2` adds Slingshot counters. These show network activity. Use the Kokkos device output to verify GPU computation. [Cray MPICH diagnostics](https://cpe.ext.hpe.com/docs/25.09/mpt/mpich/intro_mpi.html)
 
 ## Build and install in the shared software tree
 
@@ -247,34 +249,38 @@ The GPU build starts after the CPU install succeeds. Set `site_version` to choos
 
 Set `smoke_root="$shared_root"` and repeat the Slurm checks for each shared binary you built. For the same release, compare the home and shared `build-info.json` files to confirm the source archive, package configuration, and required modules match. If you chose a newer feature release for the shared build, use the same test layout against the new binaries.
 
-After a successful `smoke.sbatch` run against an installation with a build receipt, the script generates a standalone `run.sbatch` and a companion `in.smoke` under `examples/` in the run directory. The example uses the recorded module name, module root, executable, required environment and the tested Slurm/Kokkos layout. It leaves the project account for each user to specify. The module prerequisites are listed in comments so users can select their site's programming environment before submitting. The example loads the application module.
+Each successful smoke test generates `run.sbatch` and `in.smoke`. Set `LAMMPS_EXAMPLE_DIR` to publish them alongside each shared install. The batch log prints the generated directory. The run script loads the recorded modules, checks that the application module selects the expected executable, and launches the tested Slurm/Kokkos layout with `srun`.
 
-To publish the four-GPU example alongside the shared GPU installation, set the actual site GRES and example directory when submitting the smoke test. This also lets the example retain the exact GPU type. Without `LAMMPS_EXAMPLE_GRES`, the generated example uses `gpu:<count>`.
+This example publishes a two-rank CPU job and a GPU job with one H200 per node across two nodes. Set `gpu_gres_one` to Fran's GRES spelling for one H200 per node.
 
 ```bash
+cpu_prefix="$shared_root/$compiler-cpu"
 gpu_prefix="$shared_root/$compiler-gpu"
-gpu_gres=gpu:YOUR_H200_GRES_TYPE:2
+gpu_gres_one=gpu:YOUR_H200_GRES_TYPE:1
 
-LAMMPS_EXAMPLE_DIR="$gpu_prefix/examples" LAMMPS_EXAMPLE_GRES="$gpu_gres" \
-  MPICH_GPU_SUPPORT_ENABLED=1 GPUS_PER_NODE=2 \
+LAMMPS_EXAMPLE_DIR="$cpu_prefix/examples" \
+  sbatch --wait -A "$account" -p "$cpu_partition" --nodes=1 --ntasks=2 \
+    smoke.sbatch "$compiler" cpu "$cpu_prefix/bin/lmp" --kill-on-bad-exit=1
+
+LAMMPS_EXAMPLE_DIR="$gpu_prefix/examples" LAMMPS_EXAMPLE_GRES="$gpu_gres_one" \
+  MPICH_OFI_SKIP_NIC_SYMMETRY_TEST=0 MPICH_GPU_SUPPORT_ENABLED=1 GPUS_PER_NODE=1 \
   sbatch --wait -A "$account" -p "$gpu_partition" \
-    --nodes=2 --ntasks=4 --ntasks-per-node=2 --gres="$gpu_gres" \
+    --nodes=2 --ntasks=2 --ntasks-per-node=1 --gres="$gpu_gres_one" \
     smoke.sbatch "$compiler" gpu "$gpu_prefix/bin/lmp_kokkos_cuda_cray" \
-    --nodes=2 --ntasks-per-node=2 --gpu-bind=none
+    --nodes=2 --ntasks-per-node=1 --gpu-bind=none --kill-on-bad-exit=1
 ```
 
-For the CPU example, set `LAMMPS_EXAMPLE_DIR="$shared_root/$compiler-cpu/examples"` when submitting the CPU smoke test. When publishing inside a shared installation, the examples receive its selected group and the same shared permissions. The job log prints the exact generated directory. Give users that path; they can copy the directory, choose the required environment, then submit:
+To publish a four-GPU example, use the [two GPUs per node command](#use-both-h200-gpus-on-each-of-two-nodes) with the same GPU example directory and set `LAMMPS_EXAMPLE_GRES` to the matching two-GPU GRES. Examples published under a shared install inherit its group and permissions.
+
+Give users the generated directory for the variant they want. They can copy it to a writable location and submit the job with their project account.
 
 ```bash
 cp -r /path/to/generated/example "$SCRATCH/lammps-example"
 cd "$SCRATCH/lammps-example"
-# Select the programming environment listed in run.sbatch first.
 sbatch -A YOUR_PROJECT run.sbatch
-# Or use your own LAMMPS input file:
-sbatch -A YOUR_PROJECT run.sbatch in.my_simulation
 ```
 
-The generated job has the five-minute smoke-test time limit. For other workloads, edit its wall time and resource requirements, and keep the `srun` and Kokkos GPU counts consistent with the new allocation. Add any site-specific QOS, constraints, or account options required for the user's jobs.
+To supply a different input, use `sbatch -A YOUR_PROJECT run.sbatch in.my_simulation`. The example requests five minutes. Adjust its allocation and matching `srun` or Kokkos options for larger jobs.
 
 ## Build online
 
