@@ -175,6 +175,29 @@ Check `lammps-smoke-<jobid>/batch.log` for resolved Cray MPICH and CUDA GTL libr
 
 For an optional CXI diagnostic, export `MPICH_OFI_VERBOSE=1` and `MPICH_OFI_NIC_VERBOSE=2` before submitting. Look in `batch.log` for the libfabric provider and rank-to-NIC assignment. For a longer test, `MPICH_OFI_CXI_COUNTER_REPORT=2` adds Slingshot counters. These show network activity. Use the Kokkos device output to verify GPU computation. [Cray MPICH diagnostics](https://cpe.ext.hpe.com/docs/25.09/mpt/mpich/intro_mpi.html)
 
+### Verify GPU-aware MPI buffers
+
+The regular GPU smoke test checks Kokkos device execution. Run the optional MPI buffer audit to check what LAMMPS passes to Cray MPI. The audit builds a small profiling library with the job's Cray and CUDA toolchain and loads it in the LAMMPS ranks.
+
+Run this on a matching pair of H200 nodes with one rank and one GPU per node. The first job enables GPU-aware MPI. The second runs the same test with host staging. If needed, add the same verified host pair to `node_options` for both jobs. [MPI profiling interface](https://www.mpi-forum.org/docs/mpi-4.1/mpi41-report/node403.htm) · [CUDA pointer attributes](https://docs.nvidia.com/cuda/archive/12.9.0/cuda-runtime-api/structcudaPointerAttributes.html)
+
+```bash
+node_options=()
+# node_options=(--nodelist=NODE_A,NODE_B)
+
+for gpu_aware in 1 0; do
+  LAMMPS_MPI_BUFFER_AUDIT=1 MPICH_OFI_SKIP_NIC_SYMMETRY_TEST=0 \
+    MPICH_GPU_SUPPORT_ENABLED="$gpu_aware" GPUS_PER_NODE=1 \
+    sbatch --wait -A "$account" -p "$gpu_partition" \
+      --nodes=2 --ntasks=2 --ntasks-per-node=1 --gres="$gpu_gres" \
+      "${node_options[@]}" \
+      smoke.sbatch "$compiler" gpu "$smoke_root/$compiler-gpu/bin/lmp_kokkos_cuda_cray" \
+      --nodes=2 --ntasks-per-node=1 --gpu-bind=none --kill-on-bad-exit=1
+done
+```
+
+Check each `batch.log` for two `GPU_MPI_AUDIT` rows with distinct hosts and a passing audit. The first job must report positive `device_send` and `device_recv` counts on both nodes. The host-staged job must report MPI calls with zero device-buffer counts. The audit observes CUDA device buffers at the MPI API. CXI provider tracing is separate evidence for the on-wire protocol and whether a transfer uses direct GPU-to-NIC RDMA. [Cray MPI diagnostics](https://cpe.ext.hpe.com/docs/25.09/mpt/mpich/intro_mpi.html) · [CXI provider protocols](https://ofiwg.github.io/libfabric/main/man/fi_cxi.7.html)
+
 ## Build and install in the shared software tree
 
 After the home tests pass, rebuild the validated variants using the same source bundle, compiler, modules, and package configuration. Keep any `--packages` argument that you used for the rehearsal. Set `APP_ROOT` to the site's writable LAMMPS software directory. CMake configures each build for its final install prefix, and the installer stages the files before publishing them there.
