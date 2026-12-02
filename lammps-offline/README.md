@@ -274,7 +274,7 @@ Set `smoke_root="$shared_root"` and repeat the Slurm checks for each shared bina
 
 #### Generate user examples from an existing install
 
-Run the generator on the login node after validating the shared builds. Pass the existing `shared_root` containing your installed CPU and GPU variants. The generator reads their `build-info.json` files and writes `run.sbatch` and `in.smoke` under each variant's `examples/` directory.
+Run the generator on the login node with Python 3.8 or newer after validating the shared builds. Pass the existing `shared_root` containing your installed CPU and GPU variants. The generator reads their `build-info.json` files and writes `run.sbatch` and `in.smoke` under each variant's `examples/` directory.
 
 ```bash
 python3 write-example.py --generate-only "$shared_root" \

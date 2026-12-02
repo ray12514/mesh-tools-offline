@@ -12,6 +12,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 from install import install_modes, shared_directory
 from sources import ROOT
@@ -21,11 +22,11 @@ from sources import ROOT
 class Layout:
     nodes: int
     ranks: int
-    tasks_per_node: int | None = None
-    cpus_per_task: int | None = None
-    partition: str | None = None
-    gres: str | None = None
-    kokkos_gpus: int | None = None
+    tasks_per_node: Optional[int] = None
+    cpus_per_task: Optional[int] = None
+    partition: Optional[str] = None
+    gres: Optional[str] = None
+    kokkos_gpus: Optional[int] = None
     gpu_aware: str = "0"
     physical_cores: bool = False
 
@@ -181,7 +182,7 @@ def generate_only(argv):
                             kokkos_gpus=args.kokkos_gpus_per_node, gpu_aware="1")
             flags = ["--kill-on-bad-exit=1", "--gpu-bind=none"]
         else:
-            layout = Layout(nodes=1, ranks=192, cpus_per_task=1, physical_cores=True,
+            layout = Layout(nodes=1, ranks=192, tasks_per_node=192, cpus_per_task=1, physical_cores=True,
                             partition=args.cpu_partition or args.partition or "YOUR_CPU_PARTITION")
             flags = ["--kill-on-bad-exit=1", "--cpu-bind=cores"]
         root = receipt.parent / "examples" if from_release_dir else Path.cwd() / "lammps-examples"
