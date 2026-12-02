@@ -274,17 +274,21 @@ Set `smoke_root="$shared_root"` and repeat the Slurm checks for each shared bina
 
 #### Generate user examples from an existing install
 
-Run the generator on the login node with Python 3.8 or newer after validating the shared builds. Pass the existing `shared_root` containing your installed CPU and GPU variants. The generator reads their `build-info.json` files and writes `run.sbatch` and `in.smoke` under each variant's `examples/` directory.
+Run the generator on the login node with Python 3.8 or newer after validating the shared builds. Pass the existing `shared_root` containing your installed CPU and GPU variants. The generator reads their `build-info.json` files and names each script using the release, CPU or GPU target, and system label. Set `samples_dir` to the shared samples directory users can read.
 
 ```bash
+samples_dir=/path/to/shared/lammps/samples
 python3 write-example.py --generate-only "$shared_root" \
+  --samples-dir "$samples_dir" \
   --cpu-partition "$cpu_partition" --gpu-partition "$gpu_partition" \
   --gres gpu:2 --kokkos-gpus-per-node 2
 ```
 
+For `patch_13Nov2026`, this creates `$samples_dir/LAMMPS_13Nov2026_CPU_FRAN/` and `$samples_dir/LAMMPS_13Nov2026_GPU_FRAN/`. Each folder holds the matching `.sbatch` file and `in.smoke`. Stable update suffixes such as `_update1` are included in the name. Use `--system` to change the system label. An identical rerun reuses the existing sample. A different sample with the same name produces an error.
+
 On Fran's AI/ML partition, `gpu:2` reserves two GPUs per node. The example runs four MPI ranks across two exclusive nodes and uses both GPUs on each node, with one rank per GPU. Set `--kokkos-gpus-per-node 1` to use one GPU per node with the same reservation. The CPU example runs 192 ranks on one node, one per physical core. [Fran hardware](https://centers.hpc.mil/systems/hardware.html) · [LAMMPS Kokkos](https://docs.lammps.org/Speed_kokkos.html)
 
-To regenerate just one example, pass that variant's installed directory, its executable, or its `build-info.json`. A single-variant path writes under `lammps-examples/` in the current directory. Set `LAMMPS_EXAMPLE_DIR` to override the output location for either form.
+To regenerate just one example, pass that variant's installed directory, its executable, or its `build-info.json`. Without `--samples-dir`, a release-directory input writes under each variant's `examples/`, and a single-variant input writes under `lammps-examples/` in the current directory. `LAMMPS_EXAMPLE_DIR` overrides those defaults.
 
 Each example uses the module and executable names recorded at install time. Submit from Fran's default Cray module environment with the shared module tree available. The GNU job swaps to `PrgEnv-gnu`, and the GPU job loads the Hopper accelerator and CUDA modules. Examples published under a shared install inherit its group and permissions.
 
@@ -293,11 +297,11 @@ A successful `smoke.sbatch` run also generates an example from its tested layout
 Give each user the directory printed by the generator. They can copy the two files to a writable location and submit the included smoke input or pass an input of their own.
 
 ```bash
-cp -r /path/to/generated/example "$SCRATCH/lammps-example"
-cd "$SCRATCH/lammps-example"
-sbatch -A YOUR_PROJECT run.sbatch
+cp -r "$samples_dir/LAMMPS_13Nov2026_GPU_FRAN" "$SCRATCH/"
+cd "$SCRATCH/LAMMPS_13Nov2026_GPU_FRAN"
+sbatch -A YOUR_PROJECT LAMMPS_13Nov2026_GPU_FRAN.sbatch
 # Use a different input file:
-sbatch -A YOUR_PROJECT run.sbatch in.my_simulation
+sbatch -A YOUR_PROJECT LAMMPS_13Nov2026_GPU_FRAN.sbatch in.my_simulation
 ```
 
 Use `sbatch --export=ALL` to request submission-environment inheritance explicitly. The example requests five minutes. Adjust its allocation and matching `srun` or Kokkos options for larger jobs.
