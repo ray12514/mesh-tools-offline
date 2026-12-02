@@ -18,9 +18,6 @@ from install import install_modes, shared_directory
 from sources import ROOT, release_tag
 
 
-DEFAULT_SYSTEM = "FRAN"
-
-
 @dataclass
 class Layout:
     nodes: int
@@ -34,14 +31,12 @@ class Layout:
     physical_cores: bool = False
 
 
-def sample_stem(info, system):
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", system):
-        raise ValueError("Use letters, numbers, hyphens, or underscores for the system label")
+def sample_filename(info):
     version = release_tag(info["tag"]).split("_", 1)[1]
-    return f"LAMMPS_{version}_{info['target'].upper()}_{system.upper()}"
+    return f"LAMMPS_{version}_{info['target'].upper()}_FRAN.sbatch"
 
 
-def job_script(info, layout, srun_flags, filename):
+def job_script(info, layout, srun_flags):
     target = info["target"]
     gpu = target == "gpu"
     module_name = info.get("module_name") or str(Path(info["modulefile"]).relative_to("modulefiles"))
@@ -74,7 +69,7 @@ def job_script(info, layout, srun_flags, filename):
 
     lines.extend([
         "",
-        f"# Submit from this directory with sbatch -A YOUR_PROJECT {filename} [input-file].",
+        f"# Submit from this directory with sbatch -A YOUR_PROJECT {sample_filename(info)} [input-file].",
         "set -e  # Stop if module setup fails.",
         "",
     ])
@@ -115,43 +110,24 @@ def job_script(info, layout, srun_flags, filename):
     return "\n".join(lines) + "\n"
 
 
-def publish(info, stem, script, default_root, job_id, samples_dir=None):
+def publish(info, script, default_root, job_id):
     target = info["target"]
-    root = Path(samples_dir or os.environ.get("LAMMPS_EXAMPLE_DIR") or default_root).expanduser().resolve()
+    root = Path(os.environ.get("LAMMPS_EXAMPLE_DIR") or default_root).expanduser().resolve()
+    group = info.get("group") if Path(info["prefix"]).resolve() in root.parents else None
+    gid = grp.getgrnam(group).gr_gid if group else os.getegid()
     if not re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
         raise ValueError("Unexpected Slurm job ID")
-    if samples_dir is not None:
-        owner = next(path for path in (root, *root.parents) if path.is_dir())
-        gid = owner.stat().st_gid
-    else:
-        group = info.get("group") if Path(info["prefix"]).resolve() in root.parents else None
-        gid = grp.getgrnam(group).gr_gid if group else os.getegid()
-
-    style = "lj/cut/kk" if target == "gpu" else "lj/cut"
-    files = {f"{stem}.sbatch": script,
-             "in.smoke": (ROOT / "in.smoke").read_text().replace("${lj_style}", style)}
-    destination = root / stem if samples_dir is not None else None
-    if destination is not None and (destination.exists() or destination.is_symlink()):
-        if destination.is_dir() and not destination.is_symlink() and all(
-                (destination / name).is_file() and (destination / name).read_text() == content
-                for name, content in files.items()):
-            print(f"User example already published at {destination}.")
-            return
-        raise ValueError(f"Sample already exists with different contents: {destination}. Choose another samples directory.")
-
     shared_directory(root, gid)
-    prefix = f".{stem}-" if destination is not None else f"{target}-{job_id}-"
-    output = Path(tempfile.mkdtemp(prefix=prefix, dir=root))
+    output = Path(tempfile.mkdtemp(prefix=f"{target}-{job_id}-", dir=root))
     try:
-        for name, content in files.items():
-            (output / name).write_text(content)
+        (output / sample_filename(info)).write_text(script)
+        style = "lj/cut/kk" if target == "gpu" else "lj/cut"
+        (output / "in.smoke").write_text((ROOT / "in.smoke").read_text().replace("${lj_style}", style))
         install_modes(output, gid)
-        if destination is not None:
-            output.rename(destination)
     except Exception:
         shutil.rmtree(output)
         raise
-    print(f"User example written to {destination or output}; copy this directory to a writable work area.")
+    print(f"User example written to {output}; copy this directory to a writable work area.")
 
 
 def example_receipts(location):
@@ -182,14 +158,10 @@ def generate_only(argv):
     parser.add_argument("--partition", help="Slurm partition for the generated example")
     parser.add_argument("--cpu-partition", help="Slurm partition for the CPU example")
     parser.add_argument("--gpu-partition", help="Slurm partition for the GPU example")
-    parser.add_argument("--samples-dir", help="shared directory for named sample folders")
-    parser.add_argument("--system", default=DEFAULT_SYSTEM, help="system label in the example name (default: FRAN)")
     parser.add_argument("--gres", help="GPUs reserved per node for the GPU example (default: gpu:2)")
     parser.add_argument("--kokkos-gpus-per-node", type=int,
                         help="GPUs Kokkos uses per node (default: 2, or 1 with a one-GPU reservation)")
     args = parser.parse_args(argv)
-    if args.samples_dir is not None and not args.samples_dir.strip():
-        parser.error("--samples-dir needs the path to the shared samples directory")
 
     receipts, from_release_dir = example_receipts(args.installation)
     installs = {}
@@ -219,10 +191,9 @@ def generate_only(argv):
                             partition=args.cpu_partition or args.partition or "YOUR_CPU_PARTITION")
             flags = ["--kill-on-bad-exit=1", "--cpu-bind=cores"]
         root = receipt.parent / "examples" if from_release_dir else Path.cwd() / "lammps-examples"
-        stem = sample_stem(info, args.system)
-        jobs.append((info, stem, job_script(info, layout, flags, f"{stem}.sbatch"), root))
-    for info, stem, script, root in jobs:
-        publish(info, stem, script, root, "manual", samples_dir=args.samples_dir)
+        jobs.append((info, job_script(info, layout, flags), root))
+    for info, script, root in jobs:
+        publish(info, script, root, "manual")
 
 
 def main(argv):
@@ -250,9 +221,8 @@ def main(argv):
                     gres=env.get("LAMMPS_EXAMPLE_GRES", f"gpu:{gpus}") if gpu else None,
                     kokkos_gpus=gpus, gpu_aware=env.get("MPICH_GPU_SUPPORT_ENABLED", "0") if gpu else "0")
     default_root = Path(env.get("SLURM_SUBMIT_DIR", os.getcwd())) / "lammps-examples"
-    stem = sample_stem(info, DEFAULT_SYSTEM)
-    script = job_script(info, layout, [f"--ntasks={ranks}", *srun_flags], f"{stem}.sbatch")
-    publish(info, stem, script, default_root, env.get("SLURM_JOB_ID", "manual"))
+    script = job_script(info, layout, [f"--ntasks={ranks}", *srun_flags])
+    publish(info, script, default_root, env.get("SLURM_JOB_ID", "manual"))
 
 
 if __name__ == "__main__":
