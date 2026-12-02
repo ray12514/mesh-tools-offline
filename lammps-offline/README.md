@@ -274,26 +274,17 @@ Set `smoke_root="$shared_root"` and repeat the Slurm checks for each shared bina
 
 #### Generate user examples from an existing install
 
-Run the generator on the login node after validating the shared builds. Pass the directory you used for `install.py --prefix`, such as `$shared_root/gnu-cpu` or `$shared_root/gnu-gpu`. Each installed variant has its own `build-info.json` alongside `bin/`. You can also pass the installed executable, its `bin/` directory, or the receipt itself.
-
-Set `shared_root` to your installed release directory and use the compiler and partition values from the build and smoke-test sections. Replace the placeholder in `gpu_gres_two` with the site's GPU type.
+Run the generator on the login node after validating the shared builds. Pass the existing `shared_root` containing your installed CPU and GPU variants. The generator reads their `build-info.json` files and writes `run.sbatch` and `in.smoke` under each variant's `examples/` directory.
 
 ```bash
-shared_root=/path/to/installed/lammps/release
-compiler=gnu
-cpu_prefix="$shared_root/$compiler-cpu"
-gpu_prefix="$shared_root/$compiler-gpu"
-gpu_gres_two=gpu:YOUR_H200_GRES_TYPE:2
-
-LAMMPS_EXAMPLE_DIR="$cpu_prefix/examples" \
-  python3 write-example.py --generate-only "$cpu_prefix" --partition "$cpu_partition"
-
-LAMMPS_EXAMPLE_DIR="$gpu_prefix/examples" \
-  python3 write-example.py --generate-only "$gpu_prefix" --partition "$gpu_partition" \
-    --gres "$gpu_gres_two" --kokkos-gpus-per-node 1
+python3 write-example.py --generate-only "$shared_root" \
+  --cpu-partition "$cpu_partition" --gpu-partition "$gpu_partition" \
+  --gres gpu:2 --kokkos-gpus-per-node 2
 ```
 
-The CPU example runs one MPI rank per physical core on a 192-core Fran node. The GPU example runs four MPI ranks across two exclusive nodes, with two ranks sharing one H200 on each node. The GRES reserves both GPUs per node. Set `--kokkos-gpus-per-node 2` when generating the GPU example to use both GPUs on each node with one rank per GPU. LAMMPS recommends CUDA MPS for performance when ranks share a GPU. [Fran hardware](https://centers.hpc.mil/systems/hardware.html) · [LAMMPS Kokkos](https://docs.lammps.org/Speed_kokkos.html)
+On Fran's AI/ML partition, `gpu:2` reserves two GPUs per node. The example runs four MPI ranks across two exclusive nodes and uses both GPUs on each node, with one rank per GPU. Set `--kokkos-gpus-per-node 1` to use one GPU per node with the same reservation. The CPU example runs 192 ranks on one node, one per physical core. [Fran hardware](https://centers.hpc.mil/systems/hardware.html) · [LAMMPS Kokkos](https://docs.lammps.org/Speed_kokkos.html)
+
+To regenerate just one example, pass that variant's installed directory, its executable, or its `build-info.json`. A single-variant path writes under `lammps-examples/` in the current directory. Set `LAMMPS_EXAMPLE_DIR` to override the output location for either form.
 
 Each example uses the module and executable names recorded at install time. Submit from Fran's default Cray module environment with the shared module tree available. The GNU job swaps to `PrgEnv-gnu`, and the GPU job loads the Hopper accelerator and CUDA modules. Examples published under a shared install inherit its group and permissions.
 

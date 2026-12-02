@@ -25,7 +25,7 @@ class Layout:
     cpus_per_task: int | None = None
     partition: str | None = None
     gres: str | None = None
-    kokkos_gpus: int = 0
+    kokkos_gpus: int | None = None
     gpu_aware: str = "0"
     physical_cores: bool = False
 
@@ -54,7 +54,8 @@ def job_script(info, layout, srun_flags):
         if not re.fullmatch(r"gpu:(?:[A-Za-z0-9_.+-]+:)?[1-9][0-9]*", layout.gres or ""):
             raise ValueError("Use a GPU GRES such as gpu:h200:2")
         reserved = int(layout.gres.rsplit(":", 1)[1])
-        if not 1 <= layout.kokkos_gpus <= reserved:
+        gpus = min(2, reserved) if layout.kokkos_gpus is None else layout.kokkos_gpus
+        if not 1 <= gpus <= reserved:
             raise ValueError(f"Kokkos GPUs per node must be between 1 and the {reserved} GPUs reserved by GRES")
         if layout.gpu_aware not in ("0", "1"):
             raise ValueError("Set MPICH_GPU_SUPPORT_ENABLED to 0 or 1")
@@ -94,7 +95,7 @@ def job_script(info, layout, srun_flags):
     if gpu:
         lines.append(f"# {executable} is LAMMPS Kokkos. The g value selects GPUs used per node.")
         aware = "on" if layout.gpu_aware == "1" else "off"
-        kokkos = ["-k", "on", "g", str(layout.kokkos_gpus), "-sf", "kk",
+        kokkos = ["-k", "on", "g", str(gpus), "-sf", "kk",
                   "-pk", "kokkos", "gpu/aware", aware]
         lines.extend([shlex.join(command) + " \\", "    " + shlex.join(kokkos) + ' -in "${1:-in.smoke}"'])
     else:
@@ -103,9 +104,8 @@ def job_script(info, layout, srun_flags):
     return "\n".join(lines) + "\n"
 
 
-def publish(info, layout, srun_flags, default_root, job_id):
+def publish(info, script, default_root, job_id):
     target = info["target"]
-    script = job_script(info, layout, srun_flags)
     root = Path(os.environ.get("LAMMPS_EXAMPLE_DIR") or default_root).expanduser().resolve()
     group = info.get("group") if Path(info["prefix"]).resolve() in root.parents else None
     gid = grp.getgrnam(group).gr_gid if group else os.getegid()
@@ -124,7 +124,7 @@ def publish(info, layout, srun_flags, default_root, job_id):
     print(f"User example written to {output}; copy this directory to a writable work area.")
 
 
-def example_receipt(location):
+def example_receipts(location):
     if not location.strip():
         raise ValueError("The installation path is empty. Set the prefix variable or pass the full install path.")
 
@@ -133,44 +133,61 @@ def example_receipt(location):
         path = path.parent
     receipt = path if path.name == "build-info.json" else path / "build-info.json"
     if receipt.is_file():
-        return receipt.resolve()
+        return [receipt.resolve()], False
     if path.name == "bin":
         receipt = path.parent / "build-info.json"
         if receipt.is_file():
-            return receipt.resolve()
+            return [receipt.resolve()], False
 
-    variants = sorted(child.parent for child in path.glob("*/build-info.json") if child.is_file())
+    variants = sorted({child.resolve() for child in path.glob("*/build-info.json") if child.is_file()})
     if variants:
-        choices = "\n".join(f"  {variant}" for variant in variants)
-        raise ValueError(f"{path} contains installed variants. Pass one variant directory:\n{choices}")
-    raise ValueError(f"No build-info.json found at {receipt}. Pass the installed variant directory or its executable.")
+        return variants, True
+    raise ValueError(f"No build-info.json found at {receipt}. Pass the installed release or variant directory.")
 
 
 def generate_only(argv):
-    parser = argparse.ArgumentParser(description="Create run.sbatch and in.smoke from an installed variant.")
+    parser = argparse.ArgumentParser(description="Create run.sbatch and in.smoke from installed LAMMPS builds.")
     parser.add_argument("--generate-only", action="store_true", help="write files without submitting a job")
-    parser.add_argument("installation", help="installed variant directory, bin directory, executable, or build-info.json")
+    parser.add_argument("installation", help="shared release directory, installed variant directory, or executable")
     parser.add_argument("--partition", help="Slurm partition for the generated example")
+    parser.add_argument("--cpu-partition", help="Slurm partition for the CPU example")
+    parser.add_argument("--gpu-partition", help="Slurm partition for the GPU example")
     parser.add_argument("--gres", help="GPUs reserved per node for the GPU example (default: gpu:2)")
-    parser.add_argument("--kokkos-gpus-per-node", type=int, help="GPUs Kokkos uses per node (default: 1)")
+    parser.add_argument("--kokkos-gpus-per-node", type=int,
+                        help="GPUs Kokkos uses per node (default: 2, or 1 with a one-GPU reservation)")
     args = parser.parse_args(argv)
 
-    info = json.loads(example_receipt(args.installation).read_text())
-    if info["target"] not in ("cpu", "gpu"):
-        raise ValueError("Expected a CPU or GPU installation receipt")
-    if info["target"] == "gpu":
-        layout = Layout(nodes=2, ranks=4, tasks_per_node=2, partition=args.partition or "YOUR_GPU_PARTITION",
-                        gres=args.gres or os.environ.get("LAMMPS_EXAMPLE_GRES") or "gpu:2",
-                        kokkos_gpus=1 if args.kokkos_gpus_per_node is None else args.kokkos_gpus_per_node,
-                        gpu_aware="1")
-        flags = ["--kill-on-bad-exit=1", "--gpu-bind=none"]
-    else:
-        if args.gres is not None or args.kokkos_gpus_per_node is not None:
-            parser.error("--gres and --kokkos-gpus-per-node require a GPU build")
-        layout = Layout(nodes=1, ranks=192, cpus_per_task=1, partition=args.partition or "YOUR_CPU_PARTITION",
-                        physical_cores=True)
-        flags = ["--kill-on-bad-exit=1", "--cpu-bind=cores"]
-    publish(info, layout, flags, Path.cwd() / "lammps-examples", "manual")
+    receipts, from_release_dir = example_receipts(args.installation)
+    installs = {}
+    for receipt in receipts:
+        info = json.loads(receipt.read_text())
+        target = info.get("target")
+        if target not in ("cpu", "gpu"):
+            raise ValueError(f"Expected a CPU or GPU installation receipt at {receipt}")
+        if target in installs:
+            other = installs[target][0]
+            raise ValueError(f"Found multiple {target.upper()} variants. Pass one installed variant directory:\n"
+                             f"  {other.parent}\n  {receipt.parent}")
+        installs[target] = (receipt, info)
+    if "gpu" not in installs and (args.gres is not None or args.kokkos_gpus_per_node is not None):
+        parser.error("--gres and --kokkos-gpus-per-node require a GPU build")
+
+    jobs = []
+    for target, (receipt, info) in installs.items():
+        if target == "gpu":
+            layout = Layout(nodes=2, ranks=4, tasks_per_node=2,
+                            partition=args.gpu_partition or args.partition or "YOUR_GPU_PARTITION",
+                            gres=args.gres or os.environ.get("LAMMPS_EXAMPLE_GRES") or "gpu:2",
+                            kokkos_gpus=args.kokkos_gpus_per_node, gpu_aware="1")
+            flags = ["--kill-on-bad-exit=1", "--gpu-bind=none"]
+        else:
+            layout = Layout(nodes=1, ranks=192, cpus_per_task=1, physical_cores=True,
+                            partition=args.cpu_partition or args.partition or "YOUR_CPU_PARTITION")
+            flags = ["--kill-on-bad-exit=1", "--cpu-bind=cores"]
+        root = receipt.parent / "examples" if from_release_dir else Path.cwd() / "lammps-examples"
+        jobs.append((info, job_script(info, layout, flags), root))
+    for info, script, root in jobs:
+        publish(info, script, root, "manual")
 
 
 def main(argv):
@@ -198,7 +215,8 @@ def main(argv):
                     gres=env.get("LAMMPS_EXAMPLE_GRES", f"gpu:{gpus}") if gpu else None,
                     kokkos_gpus=gpus, gpu_aware=env.get("MPICH_GPU_SUPPORT_ENABLED", "0") if gpu else "0")
     default_root = Path(env.get("SLURM_SUBMIT_DIR", os.getcwd())) / "lammps-examples"
-    publish(info, layout, [f"--ntasks={ranks}", *srun_flags], default_root, env.get("SLURM_JOB_ID", "manual"))
+    script = job_script(info, layout, [f"--ntasks={ranks}", *srun_flags])
+    publish(info, script, default_root, env.get("SLURM_JOB_ID", "manual"))
 
 
 if __name__ == "__main__":
