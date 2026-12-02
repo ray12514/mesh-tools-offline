@@ -124,16 +124,38 @@ def publish(info, layout, srun_flags, default_root, job_id):
     print(f"User example written to {output}; copy this directory to a writable work area.")
 
 
+def example_receipt(location):
+    if not location.strip():
+        raise ValueError("The installation path is empty. Set the prefix variable or pass the full install path.")
+
+    path = Path(location).expanduser().absolute()
+    if path.is_file() and path.parent.name == "bin":
+        path = path.parent
+    receipt = path if path.name == "build-info.json" else path / "build-info.json"
+    if receipt.is_file():
+        return receipt.resolve()
+    if path.name == "bin":
+        receipt = path.parent / "build-info.json"
+        if receipt.is_file():
+            return receipt.resolve()
+
+    variants = sorted(child.parent for child in path.glob("*/build-info.json") if child.is_file())
+    if variants:
+        choices = "\n".join(f"  {variant}" for variant in variants)
+        raise ValueError(f"{path} contains installed variants. Pass one variant directory:\n{choices}")
+    raise ValueError(f"No build-info.json found at {receipt}. Pass the installed variant directory or its executable.")
+
+
 def generate_only(argv):
     parser = argparse.ArgumentParser(description="Create run.sbatch and in.smoke from an installed variant.")
     parser.add_argument("--generate-only", action="store_true", help="write files without submitting a job")
-    parser.add_argument("prefix", type=Path, help="installed CPU or GPU variant with build-info.json")
+    parser.add_argument("installation", help="installed variant directory, bin directory, executable, or build-info.json")
     parser.add_argument("--partition", help="Slurm partition for the generated example")
     parser.add_argument("--gres", help="GPUs reserved per node for the GPU example (default: gpu:2)")
     parser.add_argument("--kokkos-gpus-per-node", type=int, help="GPUs Kokkos uses per node (default: 1)")
     args = parser.parse_args(argv)
 
-    info = json.loads((args.prefix.expanduser().resolve() / "build-info.json").read_text())
+    info = json.loads(example_receipt(args.installation).read_text())
     if info["target"] not in ("cpu", "gpu"):
         raise ValueError("Expected a CPU or GPU installation receipt")
     if info["target"] == "gpu":

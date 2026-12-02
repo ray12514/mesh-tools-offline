@@ -274,9 +274,13 @@ Set `smoke_root="$shared_root"` and repeat the Slurm checks for each shared bina
 
 #### Generate user examples from an existing install
 
-Run the generator on the login node after validating the shared builds. It reads each installation's `build-info.json` and writes `run.sbatch` and `in.smoke`. Use the shared root, compiler, and partition values from the build and smoke-test sections. Replace the placeholder in `gpu_gres_two` with the site's GPU type.
+Run the generator on the login node after validating the shared builds. Pass the directory you used for `install.py --prefix`, such as `$shared_root/gnu-cpu` or `$shared_root/gnu-gpu`. Each installed variant has its own `build-info.json` alongside `bin/`. You can also pass the installed executable, its `bin/` directory, or the receipt itself.
+
+Set `shared_root` to your installed release directory and use the compiler and partition values from the build and smoke-test sections. Replace the placeholder in `gpu_gres_two` with the site's GPU type.
 
 ```bash
+shared_root=/path/to/installed/lammps/release
+compiler=gnu
 cpu_prefix="$shared_root/$compiler-cpu"
 gpu_prefix="$shared_root/$compiler-gpu"
 gpu_gres_two=gpu:YOUR_H200_GRES_TYPE:2
