@@ -8,6 +8,8 @@ set(PKG_PHONON ON CACHE BOOL "")
 set(PKG_RIGID ON CACHE BOOL "")
 set(PKG_SHOCK ON CACHE BOOL "")
 set(PKG_MISC ON CACHE BOOL "")
+set(PKG_ML-PACE ON CACHE BOOL "")
+set(PKG_PLUGIN ON CACHE BOOL "")
 
 # Add more packages or point CMake to compatible local dependencies here.
 # set(PKG_ML-IAP ON CACHE BOOL "")

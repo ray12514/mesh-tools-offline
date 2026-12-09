@@ -12,7 +12,8 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from sources import ROOT, SOURCES, download, import_archive, sha256, staged_source
+from sources import (ROOT, SOURCES, PACE_ARCHIVE, PACE_MODULE, check_sha256,
+                     download, import_archive, pace_pin, sha256, staged_source)
 
 
 def extract_source(archive, work, tag):
@@ -49,6 +50,24 @@ def offline_flags(source):
     return ["-DFETCHCONTENT_FULLY_DISCONNECTED:BOOL=ON",
             "-DFETCHCONTENT_UPDATES_DISCONNECTED:BOOL=ON",
             *[f"-D{name}:BOOL=OFF" for name in sorted(options)]]
+
+
+def stage_offline_pace(source, work, receipt, explicit_archive):
+    """Seed upstream CMake's PACE archive cache with a verified local copy."""
+    bundled = receipt.get("pace")
+    archive = explicit_archive or (SOURCES / PACE_ARCHIVE if bundled else None)
+    if archive is None:
+        return []
+    pin = pace_pin((source / PACE_MODULE).read_text())
+    if bundled is not None and bundled != pin:
+        raise ValueError("Staged PACE metadata does not match the LAMMPS source")
+    cached = work / "obj" / PACE_ARCHIVE
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(archive, cached)
+    check_sha256(cached, pin["sha256"])
+    receipt["pace"] = pin
+    # Prefer the verified archive over an unrelated installed pace library.
+    return ["-DCMAKE_DISABLE_FIND_PACKAGE_pace:BOOL=ON"]
 
 
 def shared_directory(path, gid):
@@ -136,6 +155,8 @@ def build(args, work, stage):
     source = extract_source(archive, work, tag)
     print(f"Building {receipt['tag']} ({args.compiler}/{args.target}); logs: {work}", flush=True)
     flags = offline_flags(source) if not args.online else []
+    if args.offline:
+        flags += stage_offline_pace(source, work, receipt, args.pace_archive)
     command = ["bash", str(ROOT / "build.sh"), args.compiler, args.target,
                str(source), str(work), str(args.prefix), str(stage),
                str(args.packages), str(args.jobs), "online" if args.online else "offline",
@@ -181,6 +202,8 @@ def main():
     parser.add_argument("--release", help="upstream tag or latest (online default)")
     parser.add_argument("--source", type=Path, help="local source for --offline (requires a tag)")
     parser.add_argument("--sha256", help="expected SHA-256 for --source")
+    parser.add_argument("--pace-archive", type=Path,
+                        help="local release-pinned PACE tarball for --offline")
     parser.add_argument("--compiler", choices=("gnu", "cray"), required=True)
     parser.add_argument("--target", choices=("cpu", "gpu"), required=True)
     parser.add_argument("--machine", help="suffix for lmp (GPU default: kokkos_cuda_cray)")
@@ -198,6 +221,10 @@ def main():
         parser.error("--source requires --offline and an explicit --release tag")
     if args.sha256 and not args.source:
         parser.error("--sha256 requires --source")
+    if args.pace_archive and not args.offline:
+        parser.error("--pace-archive requires --offline")
+    if args.pace_archive:
+        args.pace_archive = args.pace_archive.expanduser().resolve(strict=True)
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     if args.machine is None:

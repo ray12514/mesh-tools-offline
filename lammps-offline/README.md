@@ -7,7 +7,7 @@ Build LAMMPS with `cc` and `CC`, Cray MPICH, and a separate install prefix for e
 | Generic CPU | `bin/lmp` | MPI with KISS FFT (Kokkos disabled) |
 | NVIDIA H200 | `bin/lmp_kokkos_cuda_cray` | KISS FFT for regular styles, cuFFT for Kokkos, and bundled Kokkos targeting `HOPPER90` |
 
-Both targets enable `COLLOID`, `KSPACE`, `MANYBODY`, `MC`, `MOLECULE`, `PHONON`, `RIGID`, `SHOCK`, and `MISC`. Pass `--machine NAME` to set the LAMMPS binary suffix for an existing site naming convention.
+Both targets enable `COLLOID`, `KSPACE`, `MANYBODY`, `MC`, `MOLECULE`, `PHONON`, `RIGID`, `SHOCK`, `MISC`, `ML-PACE`, and `PLUGIN`. The CPU build uses `pace`; the GPU build also provides `pace/kk` through Kokkos. PLUGIN enables loading ABI-compatible dynamic styles at runtime. [PACE styles](https://docs.lammps.org/pair_pace.html) · [Plugin command](https://docs.lammps.org/plugin.html) Pass `--machine NAME` to set the LAMMPS binary suffix for an existing site naming convention.
 
 The setup resolves the latest stable release when connected, or uses a pinned archive that you stage ahead of time. On November 19, 2026, the latest stable release was `stable_30Sep2026_update1`. [LAMMPS release](https://github.com/lammps/lammps/releases/tag/stable_30Sep2026_update1)
 
@@ -29,7 +29,7 @@ The GPU build passes the loaded Cray MPICH include directory to `nvcc` because t
 
 ## Stage the offline source bundle
 
-From a connected machine, prepare the transfer bundle. Use `latest` or a specific tag. For an archive already downloaded, pass its tag and `--source /path/to/source.tar.gz`. Add `--sha256` with the upstream digest when available. The bundle includes a manifest with the resolved tag and archive hash.
+From a connected machine, prepare the transfer bundle. Use `latest` or a specific tag. For an archive already downloaded, pass its tag and `--source /path/to/source.tar.gz`. Add `--sha256` with the upstream digest when available. The bundle includes the LAMMPS archive, the PACE evaluator archive pinned by that release, and their SHA-256 hashes in the manifest. Pass `--pace-archive /path/to/libpace.tar.gz` if you already downloaded the exact upstream dependency. For custom package lists without ML-PACE, or builds with an explicitly supplied compatible local PACE library, use `--skip-pace`. Older releases without a recognized upstream SHA-256 pin require the local dependency route.
 
 ```bash
 python3 prepare.py stable_30Sep2026_update1
@@ -42,7 +42,7 @@ sha256sum -c lammps-offline.tar.gz.sha256 && tar -xzf lammps-offline.tar.gz
 cd lammps-offline
 ```
 
-If the tarball is already on the build node, you can also use `install.py --offline --source /path/to/source.tar.gz --release TAG` with the same compiler, target and prefix flags. Keep the same source archive for the home and shared builds.
+If the tarball is already on the build node, you can also use `install.py --offline --source /path/to/source.tar.gz --release TAG --pace-archive /path/to/libpace.tar.gz` with the same compiler, target and prefix flags. Omit `--pace-archive` only if ML-PACE is disabled or a compatible local PACE dependency is supplied through your package configuration. The installer verifies the PACE archive against the selected source release and stages it in CMake’s build directory; no network access is needed. Keep the same source archive for the home and shared builds.
 
 ## Rehearse the build in your home directory
 
@@ -63,7 +63,7 @@ for target in cpu gpu; do
 done
 ```
 
-Each build keeps a `build.log` and `obj/CMakeCache.txt` in the scratch directory printed at startup. The installed `build-info.json` records the source and package-file hashes. If you change the configuration and rerun, choose a fresh `test_root` such as `"$HOME/lammps-test/$tag-retry1"`. The installer requires a new prefix for each variant or rebuild.
+Each build keeps a `build.log` and `obj/CMakeCache.txt` in the scratch directory printed at startup. The installed `build-info.json` records the source and package-file hashes (and the verified PACE archive pin for staged offline builds). If you change the configuration and rerun, choose a fresh `test_root` such as `"$HOME/lammps-test/$tag-retry1"`. The installer requires a new prefix for each variant or rebuild.
 
 ## Load the installed LAMMPS module
 
@@ -320,4 +320,4 @@ Edit `packages.cmake`, or make separate copies for CPU and GPU and pass `--packa
 set(PKG_REAXFF ON CACHE BOOL "")
 ```
 
-You can carry a customized default in the transfer bundle with `prepare.py --packages /path/to/file.cmake`. For offline builds, point packages that need external libraries to compatible, locally installed dependencies using `CMAKE_PREFIX_PATH` or their package-specific variables. For example, ML-PACE can use an installed `pace` or sources staged via `LOCAL_ML-PACE`. Stage any additional potential files required by your inputs. The offline installer disables upstream `DOWNLOAD_*` defaults and FetchContent retrieval. [LAMMPS package selection](https://docs.lammps.org/Build_package.html) · [Package dependencies](https://docs.lammps.org/Build_extras.html)
+You can carry a customized default in the transfer bundle with `prepare.py --packages /path/to/file.cmake`. For offline builds, point packages that need external libraries to compatible, locally installed dependencies using `CMAKE_PREFIX_PATH` or their package-specific variables. The default bundle stages the pinned ML-PACE evaluator automatically. If you deliberately omit that archive, ML-PACE can use an installed `pace` or sources staged via `LOCAL_ML-PACE`. Online builds use the upstream CMake dependency handling. Stage any additional potential files required by your inputs. The offline installer disables upstream `DOWNLOAD_*` defaults and FetchContent retrieval. [LAMMPS package selection](https://docs.lammps.org/Build_package.html) · [Package dependencies](https://docs.lammps.org/Build_extras.html)

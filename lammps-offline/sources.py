@@ -117,7 +117,43 @@ def staged_source(directory, release):
     return archive, source
 
 
-def write_bundle(output, archive, source, packages):
+PACE_ARCHIVE = "libpace.tar.gz"
+PACE_MODULE = "cmake/Modules/Packages/ML-PACE.cmake"
+
+
+def pace_pin(script):
+    """Read the PACE URL and SHA-256 pinned by this LAMMPS release."""
+    match = re.search(
+        r'SetDownloadSettings\s*\(\s*PACELIB\s+"[^"]+"\s+"(https://[^"]+)"\s+"([a-fA-F0-9]{64})"\s*\)',
+        script,
+    )
+    if not match:
+        raise ValueError("Cannot identify upstream PACE URL and SHA-256; "
+                         "use --skip-pace and a compatible local PACE dependency")
+    return {"archive": PACE_ARCHIVE, "url": match[1], "sha256": match[2].lower()}
+
+
+def stage_pace(archive, directory, local_archive=None):
+    """Download or import the release-pinned dependency without running CMake."""
+    with tarfile.open(archive, "r:gz") as tar:
+        members = [m for m in tar if m.isfile() and
+                   m.name.endswith("/" + PACE_MODULE)]
+        if len(members) != 1:
+            raise ValueError("Cannot locate ML-PACE.cmake in source archive; "
+                             "use --skip-pace with a compatible local dependency")
+        with tar.extractfile(members[0]) as stream:
+            pin = pace_pin(stream.read().decode("utf-8"))
+    path = directory / PACE_ARCHIVE
+    if local_archive is not None:
+        shutil.copyfile(local_archive, path)
+    else:
+        print(f"Fetching PACE dependency: {pin['url']}", flush=True)
+        request(pin["url"], path)
+    check_sha256(path, pin["sha256"])
+    return path, pin
+
+
+def write_bundle(output, archive, source, packages, pace_archive=None):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
         work = Path(work)
@@ -128,6 +164,8 @@ def write_bundle(output, archive, source, packages):
                 tar.add(packages if name == "packages.cmake" else ROOT / name,
                         arcname="lammps-offline/" + name)
             tar.add(archive, arcname="lammps-offline/sources/" + archive.name)
+            if pace_archive is not None:
+                tar.add(pace_archive, arcname="lammps-offline/sources/" + PACE_ARCHIVE)
             tar.add(work / "source.json", arcname="lammps-offline/sources/source.json")
         checksum = work / (output.name + ".sha256")
         checksum.write_text(f"{sha256(bundle)}  {output.name}\n")
