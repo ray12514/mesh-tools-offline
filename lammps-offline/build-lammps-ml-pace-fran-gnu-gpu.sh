@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fran: standalone GNU/Cray MPICH + H200 Kokkos LAMMPS with ML-PACE.
-# Run on an approved connected build node with the site's Cray PE and CMake 3.28+.
+# Run on an approved connected build node with the site's Cray PE; CMake 3.31.6 is loaded by default.
 # JOBS=8 bash -l build-lammps-ml-pace-fran-gnu-gpu.sh
 set -eo pipefail
 
@@ -28,8 +28,9 @@ module load PrgEnv-gnu "${CRAY_MPI_MODULE:-cray-mpich}"
 read -r -a site_modules <<< "${CRAY_EXTRA_MODULES-libfabric xpmem}"
 if ((${#site_modules[@]})); then module load "${site_modules[@]}"; fi
 module load "${CUDA_MODULE:-cuda/12.9}" craype-accel-nvidia90
-if [[ -n ${CMAKE_MODULE:-} ]]; then module load "$CMAKE_MODULE"; fi
+module load "${CMAKE_MODULE:-cmake/3.31.6}"
 module list
+cmake --version
 
 cc_path=$(type -P cc) || { echo 'Cray cc wrapper missing.' >&2; exit 1; }
 cxx_path=$(type -P CC) || { echo 'Cray CC wrapper missing.' >&2; exit 1; }
