@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fran: personal CPU/MPI LAMMPS build. Run on a connected build node.
-# Use the site's GNU Cray PE and CMake 3.28+; set JOBS for your allocation.
+# Use the site's GNU Cray PE and default CMake module; set JOBS for your allocation.
 set -eo pipefail
 
 tag=stable_30Sep2026_update1
@@ -10,8 +10,9 @@ prefix="$work/install"
 if module is-loaded PrgEnv-cray; then module swap PrgEnv-cray PrgEnv-gnu; fi
 module load PrgEnv-gnu cray-mpich libfabric xpmem
 if module is-loaded craype-accel-nvidia90; then module unload craype-accel-nvidia90; fi
-if [[ -n ${CMAKE_MODULE:-} ]]; then module load "$CMAKE_MODULE"; fi
+module load cmake
 module list
+cmake --version
 
 mkdir -p "$work"
 if [[ ! -d $work/source/.git ]]; then

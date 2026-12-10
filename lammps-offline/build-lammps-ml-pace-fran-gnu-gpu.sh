@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fran: standalone GNU/Cray MPICH + H200 Kokkos LAMMPS with ML-PACE.
-# Run on an approved connected build node with the site's Cray PE; CMake 3.31.6 is loaded by default.
+# Run on an approved connected build node with the site's Cray PE; the site-default CMake module is loaded.
 # JOBS=8 bash -l build-lammps-ml-pace-fran-gnu-gpu.sh
 set -eo pipefail
 
@@ -28,7 +28,7 @@ module load PrgEnv-gnu "${CRAY_MPI_MODULE:-cray-mpich}"
 read -r -a site_modules <<< "${CRAY_EXTRA_MODULES-libfabric xpmem}"
 if ((${#site_modules[@]})); then module load "${site_modules[@]}"; fi
 module load "${CUDA_MODULE:-cuda/12.9}" craype-accel-nvidia90
-module load "${CMAKE_MODULE:-cmake/3.31.6}"
+module load cmake
 module list
 cmake --version
 
@@ -114,5 +114,5 @@ printf 'Installed %s\n' "$prefix/bin/lmp_kokkos_cuda_cray"
 # lmp_kokkos_cuda_cray -h to check ML-PACE, PLUGIN, KOKKOS and pace/kk.
 # For a run using both H200s per node, request two MPI ranks and two GPUs
 # per node with Slurm. Set MPICH_GPU_SUPPORT_ENABLED=1 and use:
-# srun --ntasks-per-node=2 --gpu-bind=none <binary> -k on g 2 -sf kk -pk kokkos gpu/aware on -in in.lammps
-# Supply your own ACE potential and input file.
+# srun --ntasks-per-node=2 --gpu-bind=none <binary> -k on g 2 -sf kk -pk kokkos newton on neigh half gpu/aware on -in in.lammps
+# Use pair_style pace product with a suitable ACE potential and input file.

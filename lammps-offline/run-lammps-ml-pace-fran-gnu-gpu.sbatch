@@ -32,6 +32,7 @@ input=${1:-in.lammps}
 [[ -f $input ]] || { echo "Missing input file: $input" >&2; exit 1; }
 
 # One MPI rank per H200. Kokkos selects GPUs by local rank; keep both visible.
+# pace/kk requires newton on, half neighbor lists and the product algorithm.
 nodes=${SLURM_JOB_NUM_NODES:?Missing Slurm node count}
 ranks=$((2 * nodes))
 export OMP_NUM_THREADS=1
@@ -46,4 +47,4 @@ esac
 printf 'LAMMPS: %s\nInput: %s\nNodes: %s; MPI ranks: %s; GPUs per node: 2\n' "$lmp" "$input" "$nodes" "$ranks"
 srun --nodes="$nodes" --ntasks="$ranks" --ntasks-per-node=2 \
     --gpu-bind=none --kill-on-bad-exit=1 \
-    "$lmp" -k on g 2 -sf kk -pk kokkos gpu/aware "$aware" -in "$input"
+    "$lmp" -k on g 2 -sf kk -pk kokkos newton on neigh half gpu/aware "$aware" -in "$input"
