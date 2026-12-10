@@ -13,22 +13,12 @@
 # If needed, override --gres with Fran's typed GPU resource, keeping 2 GPUs/node.
 set -eo pipefail
 
-# Match the environment used by the standalone GPU installer.
-IFS=: read -r -a loaded_modules <<< "${LOADEDMODULES:-}"
-for loaded in "${loaded_modules[@]}"; do
-    case "$loaded" in
-        PrgEnv-*)
-            [[ ${loaded%%/*} == PrgEnv-gnu ]] || module swap "$loaded" PrgEnv-gnu
-            ;;
-        craype-accel-*)
-            [[ ${loaded%%/*} == craype-accel-nvidia90 ]] || module unload "$loaded"
-            ;;
-    esac
-done
-module load PrgEnv-gnu "${CRAY_MPI_MODULE:-cray-mpich}"
-read -r -a site_modules <<< "${CRAY_EXTRA_MODULES-libfabric xpmem}"
-if ((${#site_modules[@]})); then module load "${site_modules[@]}"; fi
-module load "${CUDA_MODULE:-cuda/12.9}" craype-accel-nvidia90
+# Fran GNU/H200 runtime environment.
+module unload PrgEnv-cray
+module load PrgEnv-gnu
+module load cray-mpich libfabric xpmem
+module load craype-accel-nvidia90
+module load cuda/12.9
 module list
 
 tag=stable_30Sep2026_update1
